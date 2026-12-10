@@ -2,6 +2,8 @@
 
 A local SQLite ticket tracker for coding agents. One binary, offline, one command per intent.
 
+![The tk serve page for a sample project, Old MacDonald's farm: tickets grouped by status, with blockers, milestones, kinds and assignees, and a progress sidebar](docs/images/tickets.png)
+
 ## Install
 
 ```sh
@@ -50,6 +52,8 @@ tk ready --assignee Sam     # Sam's ready tickets; --assignee all for everyone's
 tk edit C4 --assignee claude   # hand it back to the agent
 ```
 
+![The ticket list filtered to Sam's tickets from the Assignees card](docs/images/people.png)
+
 `tk next`, `tk ready` and `tk context` leave people's tickets out, so agents don't pick them up.
 `tk context` lists them separately so an agent can say what its work is waiting on, and an
 agent's `tk start` on one is refused. In one-line output they show as `[for Sam]`. The
@@ -60,6 +64,14 @@ assignee is left out of `tickets.jsonl` for Claude's tickets, so existing lines 
 ```sh
 tk serve --open             # http://127.0.0.1:7700/, refreshes every 5 seconds
 ```
+
+![A ticket's panel: status menu, properties, and the brief laid out by section with linked tickets and file paths](docs/images/ticket.png)
+
+![The Activity view: notes from agents and people, completed and cancelled tickets, newest first](docs/images/activity.png)
+
+The page follows the system's light or dark mode.
+
+![The ticket list in dark mode](docs/images/tickets-dark.png)
 
 The Tickets view lists tickets in status groups (In progress, Ready, Blocked, Open, Done,
 Cancelled), with sub-tickets nested under their parents. A parent from another group is shown
@@ -126,4 +138,9 @@ precedence over the one in your home directory.
 
 ```sh
 cargo test --release        # end-to-end tests, including the 2,000-ticket timing check
+scripts/demo-farm.sh /tmp/farm && cd /tmp/farm && tk serve --open   # sample project
 ```
+
+`scripts/demo-farm.sh` builds Old MacDonald's farm, the sample project in the screenshots:
+done, in-progress, blocked and cancelled tickets, sub-tickets, notes from agents and people,
+and work assigned to Sam and Old MacDonald. The screenshots in `docs/images/` come from it.
