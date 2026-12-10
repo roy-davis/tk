@@ -28,29 +28,40 @@ button, input { font: inherit; color: inherit; }
 svg { flex: none; display: block; }
 
 /* Top bar */
-.top { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 20px; }
-.crumb { font-weight: 600; font-size: 15px; }
+/* Header and filters stay put; only the list (and the sidebar, when tall) scroll. */
+body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+.top { display: flex; align-items: center; gap: 14px; height: 64px; padding: 0 20px; flex: none; }
+.crumb { font-weight: 650; font-size: 22px; letter-spacing: -0.01em; }
 .live { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--done); }
 .dot.off { background: var(--alert); }
 
-.bar2 { display: flex; align-items: center; gap: 8px; padding: 4px 20px 12px; flex-wrap: wrap; }
+.bar2 { display: flex; align-items: center; gap: 8px; padding: 0 20px 12px; flex-wrap: wrap; flex: none; }
 .tab { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 14px; cursor: pointer; color: var(--ink2); }
 .tab.on { background: var(--band); border-color: transparent; color: var(--ink); font-weight: 550; }
-.search { margin-left: auto; display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; color: var(--muted); }
+.search { margin-left: 8px; display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; color: var(--muted); }
 .search input { border: 0; outline: 0; background: none; width: 220px; color: var(--ink); }
 .fchip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--chipline); background: var(--chip); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 13px; margin-left: 4px; }
 .fchip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
 
-.newbtn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
+.newbtn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
 .newbtn:hover { opacity: .88; }
 .newbtn[hidden] { display: none; }
-.newbtn:not([hidden]) + .search { margin-left: 0; }
 .newbtn:focus-visible, .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#banner { flex: none; }
 .banner { margin: 0 20px 12px; padding: 9px 14px; border: 1px solid var(--alert); border-radius: 8px; color: var(--alert); background: var(--panel); }
 
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 0 20px 40px; align-items: start; }
-@media (max-width: 1050px) { .layout { grid-template-columns: 1fr; } }
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 0 20px; }
+.layout > main, .layout > aside { min-height: 0; overflow-y: auto; padding-bottom: 40px; overscroll-behavior: contain; }
+.layout > main { margin-right: -6px; padding-right: 6px; }
+/* Narrow screens: one column, and the whole page scrolls as usual. */
+@media (max-width: 1050px) {
+  body { height: auto; overflow: visible; display: block; }
+  .layout { grid-template-columns: 1fr; }
+  .layout > main, .layout > aside { overflow: visible; padding-bottom: 0; }
+  main.groups .rows { overflow: visible; }
+  .layout > aside { padding-bottom: 40px; }
+}
 
 /* List */
 .group { margin-bottom: 6px; }
@@ -61,6 +72,11 @@ svg { flex: none; display: block; }
 .ghead .gcount { color: var(--muted); }
 .group.closed .rows { display: none; }
 .rows { padding: 2px 0; }
+/* Tickets view: expanded groups share the height of the list (layoutGroups sets each
+   group's max height); a group taller than its share scrolls its own rows. */
+main.groups { padding-bottom: 12px; }
+main.groups .rows { overflow-y: auto; overscroll-behavior: contain; }
+main.groups .rows.scrolls { border-bottom: 1px solid var(--line); }
 .row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 38px; padding: 0 14px 0 34px; border: 0; background: none; border-radius: 6px; cursor: pointer; text-align: left; }
 .row:hover { background: var(--hover); }
 .row.ctx .title, .row.ctx .rid { color: var(--muted); }
@@ -200,15 +216,15 @@ pre.body { white-space: pre-wrap; word-wrap: break-word; font: 13px/1.55 ui-mono
 </head>
 <body>
 <div class="top">
-  <div class="crumb" id="project">tk</div>
+  <h1 class="crumb" id="project" style="margin:0">tk</h1>
   <div class="live"><span class="dot" id="dot"></span><span id="updated">Loading…</span></div>
+  <button class="newbtn" id="new" type="button" hidden title="New ticket (C)"><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>New ticket</button>
 </div>
 <div class="bar2">
   <button class="tab on" id="tab-tickets" type="button">Tickets</button>
   <button class="tab" id="tab-activity" type="button">Activity</button>
-  <span id="fchips"></span>
-  <button class="newbtn" id="new" type="button" hidden title="New ticket (C)"><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>New ticket</button>
   <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" placeholder="Search tickets  /" aria-label="Search tickets"></label>
+  <span id="fchips"></span>
 </div>
 <div id="banner"></div>
 <div class="layout">
@@ -390,16 +406,52 @@ function renderList() {
     return [key, label, members];
   }).filter(([, , m]) => m.length);
   if (!groups.length) {
+    $("main").className = "";
     $("main").replaceChildren(el("div", { class: "empty" }, S.tickets.length ? "No tickets match the filters." : "No tickets yet. Run tk add \"<title>\", or ask the tk-planner agent for a plan."));
     return;
   }
-  $("main").replaceChildren(...groups.map(([key, label, members]) => el("section", { class: "group" + (collapsed.has(key) ? " closed" : "") },
+  // Keep each group's scroll position across the 5-second refresh.
+  const kept = new Map([...document.querySelectorAll("main.groups .group")].map((g) => [g.dataset.key, g.querySelector(".rows").scrollTop]));
+  $("main").className = "groups";
+  $("main").replaceChildren(...groups.map(([key, label, members]) => { const rows = groupRows(members); return el("section", { class: "group" + (collapsed.has(key) ? " closed" : ""), "data-key": key },
     el("button", { class: "ghead", type: "button", "aria-expanded": String(!collapsed.has(key)), onclick: () => {
         collapsed.has(key) ? collapsed.delete(key) : collapsed.add(key);
         localStorage.setItem("tk-collapsed", JSON.stringify([...collapsed])); renderList(); } },
       el("span", { class: "chev" }, svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]])), glyph(key), el("span", { class: "gname" }, label), el("span", { class: "gcount" }, members.length)),
-    el("div", { class: "rows" }, groupRows(members)))));
+    el("div", { class: "rows" }, rows)); }));
+  layoutGroups(kept);
 }
+
+// Share the list's height between the open groups: groups that fit keep their full height,
+// and the rest split what is left evenly, each showing at least two rows. A group cut short
+// scrolls its own rows and gets a line underneath, so it reads as having more.
+function layoutGroups(kept) {
+  const main = $("main");
+  if (!main.classList.contains("groups")) return;
+  const rows = [...main.querySelectorAll(".group:not(.closed) .rows")];
+  const key = (r) => r.parentElement.dataset.key;
+  kept ||= new Map(rows.map((r) => [key(r), r.scrollTop]));
+  for (const r of rows) r.style.maxHeight = "";
+  if (!matchMedia("(max-width: 1050px)").matches && rows.length) {
+    const natural = rows.map((r) => r.offsetHeight);
+    const total = natural.reduce((a, b) => a + b, 0);
+    let left = main.clientHeight - (main.scrollHeight - total);
+    if (total > left) {
+      const MIN = 80;
+      const order = natural.map((h, i) => [h, i]).sort((a, b) => a[0] - b[0]);
+      order.forEach(([h, i], k) => {
+        const give = Math.max(MIN, Math.min(h, Math.floor(left / (order.length - k))));
+        if (give < h) rows[i].style.maxHeight = give + "px";
+        left -= Math.min(h, give);
+      });
+    }
+  }
+  for (const r of rows) {
+    if (kept.has(key(r))) r.scrollTop = kept.get(key(r));
+    r.classList.toggle("scrolls", r.scrollHeight > r.clientHeight + 1);
+  }
+}
+addEventListener("resize", () => layoutGroups());
 
 function tally(ts) {
   const c = { done: 0, doing: 0, ready: 0, blocked: 0, open: 0, cancelled: 0 };
@@ -484,6 +536,7 @@ function renderActivity() {
     if (a.type === "created" && last && last.type === "created" && Math.abs(Date.parse(last.at) - Date.parse(a.at)) < 600000) (last.group ||= [last.ticket]).push(a.ticket);
     else items.push({ ...a });
   }
+  $("main").className = "";
   if (!items.length) { $("main").replaceChildren(el("div", { class: "empty" }, "No activity yet.")); return; }
   const dayOf = (ts) => {
     const d = new Date(ts), today = new Date(), y = new Date(Date.now() - 86400000);
