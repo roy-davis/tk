@@ -28,6 +28,8 @@ Load this only when turning a plan, ADR or spec into tickets.
 - Use `--kind` for one label: `slice`, `decision`, `contract`, `spike`, `chore`.
 - Work only a person can do (drawing assets, creating accounts, signing off) gets
   `--assignee <name>` and blocks the tickets that need it. Agents skip assigned tickets.
+- Leave `--priority` off unless the user says a ticket matters more. Milestone order and
+  blockers already order the queue; create tickets in plan order, since age breaks ties.
 - A milestone-sized chunk with several slices becomes a parent ticket; its slices use
   `--parent`. The parent is never worked directly; close it when its sub-tickets are done.
 

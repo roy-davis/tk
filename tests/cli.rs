@@ -888,6 +888,11 @@ fn serve_changes_status_notes_and_fields_like_the_cli() {
     assert!(!blockers.contains("B1"), "{blockers}");
     let (_, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"title":"Weekly hay report"}"#);
     assert_eq!(v["changed"], false);
+    let (code, _) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"priority":"urgent"}"#);
+    assert_eq!(code, 201);
+    assert_eq!(json("B3")["priority"], "urgent");
+    let (code, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"priority":"soon"}"#);
+    assert_eq!(code, 400, "{v}");
     // Refusals match the CLI: a taken code, a cycle, a parent loop.
     let (code, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"code":"b1"}"#);
     assert_eq!(code, 400);
@@ -957,4 +962,61 @@ fn tickets_for_people_are_left_out_of_agent_work() {
     assert!(jsonl.lines().next().unwrap().starts_with("{\"body\""), "unassigned lines are unchanged");
     assert!(e.ok(&["show", "C4"]).contains("for: Sam"));
     e.ok(&["check"]);
+}
+
+#[test]
+fn next_follows_priority_then_follow_on_then_milestone_then_unblocking() {
+    let e = Env::new();
+    let quiet = |args: &[&str]| e.ok(args);
+    quiet(&["add", "Fence", "--code", "F1", "--milestone", "M2"]);
+    quiet(&["add", "Gate", "--code", "F2", "--milestone", "M2"]);
+    quiet(&["add", "Paint gate", "--code", "F3", "--milestone", "M2", "--blocked-by", "F2"]);
+    quiet(&["add", "Trough", "--code", "T1", "--milestone", "M1"]);
+
+    // M2's first ticket is older, so M2 comes first; within it, F2 unblocks F3.
+    let n = e.ok(&["next"]);
+    assert!(n.starts_with("#2"), "{n}");
+    assert!(n.contains("Next: F2 (milestone M2, unblocks 1)."), "{n}");
+    let r = e.ok(&["ready"]);
+    let order: Vec<&str> = r.lines().map(|l| l.split_whitespace().nth(1).unwrap()).collect();
+    assert_eq!(order, ["F2", "F1", "T1"], "{r}");
+
+    // Priority beats everything else, and shows in lists.
+    let o = e.ok(&["edit", "T1", "--priority", "HIGH"]);
+    assert!(o.contains("[high]"), "{o}");
+    assert!(e.ok(&["next"]).contains("Next: T1 (high priority, milestone M1)."));
+    assert!(e.fails(&["edit", "T1", "--priority", "soon"]).contains("Use urgent, high, normal or low"));
+    assert!(e.ok(&["show", "T1"]).contains("priority: high"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&e.ok(&["show", "F1", "--json"])).unwrap()["priority"], "normal");
+
+    // Normal is not stored, so tickets.jsonl lines without a priority stay as they were.
+    e.ok(&["edit", "T1", "--priority", "normal"]);
+    assert!(!e.jsonl().contains("priority"), "{}", e.jsonl());
+
+    // Finishing F2 makes F3 the follow-on, ahead of the older F1.
+    e.ok(&["start", "F2"]);
+    e.ok(&["done", "F2"]);
+    assert!(e.ok(&["next"]).contains("Next: F3 (follows on from F2, milestone M2)."));
+}
+
+#[test]
+fn next_asks_the_user_when_nothing_separates_ready_tickets() {
+    let e = Env::new();
+    for t in ["Fence", "Gate", "Trough"] {
+        e.ok(&["add", t, "--milestone", "M1"]);
+    }
+    e.ok(&["add", "Duck pond bug"]);
+    let n = e.ok(&["next"]);
+    assert!(n.contains("Choose: 4 tickets are equally ready"), "{n}");
+    assert!(n.contains("Ask the user which to start, recommending #1"), "{n}");
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["next", "--json"])).unwrap();
+    assert_eq!(j["choice"], "ask");
+    assert_eq!(j["tied_with"].as_array().unwrap().len(), 3);
+    assert!(e.ok(&["context"]).contains("Nothing separates #1, #2, #3, #4"));
+
+    // A priority settles it.
+    e.ok(&["edit", "3", "--priority", "high"]);
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["next", "--json"])).unwrap();
+    assert_eq!((j["id"].as_i64(), j["choice"].as_str()), (Some(3), Some("clear")));
+    assert!(!e.ok(&["context"]).contains("Nothing separates"));
 }

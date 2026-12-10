@@ -88,6 +88,10 @@ main.groups .rows.scrolls { border-bottom: 1px solid var(--line); }
 .row .date { color: var(--muted); font-size: 13px; width: 52px; text-align: right; flex: none; }
 .elbow { position: absolute; top: 0; height: 50%; width: 12px; border-left: 1px solid var(--chipline); border-bottom: 1px solid var(--chipline); border-bottom-left-radius: 7px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--chipline); background: var(--chip); border-radius: 999px; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
+.pri { display: inline-grid; place-items: center; flex: none; color: var(--ink2); }
+.pri.urgent { color: #e5484d; }
+.chip.next { border-color: color-mix(in srgb, #4c7ee8 45%, var(--chipline)); color: #3d6fd8; }
+.chip.ask { border-style: dashed; }
 .kd { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .empty { color: var(--muted); padding: 10px 34px; font-size: 13px; }
 .row:focus-visible, .ghead:focus-visible, .side-item:focus-visible, .act:focus-visible, .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -346,8 +350,27 @@ function matches(t) {
   return true;
 }
 
+const PRI_NAME = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
+// Linear-style priority mark: a red square with ! for urgent, else 1 to 3 filled bars.
+function priIcon(p, size = 14) {
+  if (p === "urgent") return el("span", { class: "pri urgent", title: "Urgent priority" }, svg(size, [
+    ["rect", { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3, fill: "currentColor" }],
+    ["path", { d: "M8 4.5v4.5M8 11.2v.3", stroke: "#fff", "stroke-width": 1.8, "stroke-linecap": "round" }]]));
+  const on = { high: 3, normal: 2, low: 1 }[p] || 2;
+  return el("span", { class: "pri", title: `${PRI_NAME[p] || "Normal"} priority` }, svg(size, [0, 1, 2].map((i) =>
+    ["rect", { x: 2 + i * 4.5, y: 10 - i * 3.5, width: 3, height: 4 + i * 3.5, rx: 1, fill: "currentColor", opacity: i < on ? 1 : 0.25 }])));
+}
+
 function chipsFor(t) {
   const out = [], l = lane(t);
+  if (l === "ready" && S.next) {
+    const why = (S.why || {})[t.id] || [];
+    if (S.next.tied.includes(t.id))
+      out.push(el("span", { class: "chip ask", title: "Nothing separates these ready tickets (no priority, follow-on or unblocking), so Claude will ask which to start. Set a priority to decide it." }, "Claude will ask"));
+    else if (S.next.first === t.id)
+      out.push(el("span", { class: "chip next", title: "Claude's next ticket" + (why.length ? ": " + why.join(", ") : "") }, "Up next"));
+  }
+  if (t.priority && t.priority !== "normal" && l !== "done" && l !== "cancelled") out.push(priIcon(t.priority));
   if (t.blocked_by.length && l !== "done" && l !== "cancelled") {
     const names = t.blocked_by.map(nameOf);
     out.push(el("span", { class: "chip", title: "Waiting for " + names.join(", ") }, glyph("blocked", 13),
@@ -403,6 +426,7 @@ function renderList() {
     const members = ts.filter((t) => lane(t) === key);
     if (key === "done" || key === "cancelled") members.sort((a, b) => (b.closed_at || "").localeCompare(a.closed_at || ""));
     else if (key === "doing") members.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    else if (key === "ready" && S.next_order) { const at = new Map(S.next_order.map((id, i) => [id, i])); members.sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)); }
     return [key, label, members];
   }).filter(([, , m]) => m.length);
   if (!groups.length) {
@@ -676,6 +700,8 @@ async function openTicket(id, quiet, force) {
       S.edit ? [el("div", { class: "pk" }, "Status"), el("div", { class: "pv rel" }, statusControl(t, l))]
         : prop("Status", glyph(l), LANE_NAME[l] + (l === "blocked" ? `, waiting for ${t.blocked_by.map(nameOf).join(", ")}` : "")),
       t.milestone ? prop("Milestone", diamond(0), t.milestone) : null,
+      t.priority && t.priority !== "normal" ? prop("Priority", priIcon(t.priority), PRI_NAME[t.priority] || t.priority) : null,
+      l === "ready" && (S.why || {})[t.id]?.length && !t.assignee ? prop("Order", el("span", {}, S.next?.first === t.id && !S.next.tied.length ? "Up next: " : S.next?.tied.includes(t.id) ? "Claude will ask: " : "", (S.why[t.id]).join(", "))) : null,
       prop("Assignee", personAv(who(t), 18), who(t), t.assignee ? el("span", { style: "color:var(--muted)" }, "· agents skip this ticket") : null),
       t.kind ? prop("Kind", el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind) : null,
       t.project ? prop("Project", t.project) : null,
@@ -797,6 +823,8 @@ function openForm(preset = {}, ed = null) {
   const assignee = inp("f-assignee", { list: "dl-people", value: from.assignee || "Claude", spellcheck: "false" });
   const peopleNames = ["Claude", ...new Set(S.tickets.map((t) => t.assignee).filter(Boolean))];
   const project = inp("f-project", { list: "dl-proj", value: from.project || "" });
+  const priority = el("select", { id: "f-priority" }, ["urgent", "high", "normal", "low"].map((p) =>
+    el("option", { value: p, selected: (from.priority || "normal") === p }, PRI_NAME[p])));
   const picked = el("div", { class: "picked" });
   const pick = el("select", { id: "f-block", "aria-label": "Add a ticket this one waits for" });
   const fillPick = () => pick.replaceChildren(el("option", { value: "" }, blockers.length ? "Add another…" : "Choose a ticket…"),
@@ -817,6 +845,8 @@ function openForm(preset = {}, ed = null) {
     el("div", { class: "field" }, el("label", { for: "f-code" }, "Code", el("span", { class: "opt" }, " (optional)")), code, codeMsg),
     el("div", { class: "field" }, el("label", { for: "f-assignee" }, "Assignee"), assignee, list("dl-people", peopleNames),
       el("div", { class: "help" }, "Claude, or type a person's name. Agents skip people's tickets.")),
+    el("div", { class: "field" }, el("label", { for: "f-priority" }, "Priority"), priority,
+      el("div", { class: "help" }, "Higher priority goes first among ready tickets.")),
     el("div", { class: "field" }, el("label", { for: "f-parent" }, "Parent", el("span", { class: "opt" }, " (optional)")), parent),
     el("div", { class: "field" }, el("label", { for: "f-milestone" }, "Milestone", el("span", { class: "opt" }, " (optional)")), milestone, list("dl-ms", uniq("milestone"))),
     el("div", { class: "field" }, el("label", { for: "f-kind" }, "Kind", el("span", { class: "opt" }, " (optional)")), kind, list("dl-kind", uniq("kind"))),
@@ -838,7 +868,7 @@ function openForm(preset = {}, ed = null) {
       err.textContent = "The brief is still the template. Fill in its lines, or clear it to create the ticket without a brief."; body.focus(); return;
     }
     submit.disabled = true; submit.textContent = ed ? "Saving…" : "Creating…";
-    const payload = { title: title.value, code: code.value, parent: parent.value, milestone: milestone.value, kind: kind.value, assignee: assignee.value,
+    const payload = { title: title.value, code: code.value, parent: parent.value, milestone: milestone.value, kind: kind.value, assignee: assignee.value, priority: priority.value,
       project: project.value, blocked_by: blockers.map(String), body: body.value };
     try {
       const j = await api(ed ? `/api/ticket/${ed.id}/edit` : "/api/tickets", payload);

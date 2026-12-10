@@ -30,6 +30,16 @@ fn status_color(status: &str) -> &'static str {
 fn suffix(g: &Graph, id: i64) -> String {
     let t = g.get(id);
     let mut out = Vec::new();
+    if let Some(p) = &t.priority
+        && unfinished(&t.status)
+    {
+        let code = match p.as_str() {
+            "urgent" => "31;1",
+            "high" => "33",
+            _ => "2",
+        };
+        out.push(paint(&format!("[{p}]"), code));
+    }
     if let Some(a) = &t.assignee {
         out.push(paint(&format!("[for {a}]"), "36"));
     }
@@ -94,6 +104,7 @@ pub fn ticket_json(g: &Graph, id: i64, with_notes: bool) -> Value {
         m.insert("ready".into(), json!(g.is_ready(id)));
         m.insert("children".into(), json!(g.children_of(id)));
         m.insert("assignee".into(), json!(t.assignee));
+        m.insert("priority".into(), json!(t.priority.as_deref().unwrap_or("normal")));
     }
     v
 }
@@ -126,7 +137,7 @@ pub fn show(g: &Graph, id: i64, all_notes: bool) -> String {
         t.status.clone()
     };
     let mut meta = vec![format!("status: {state}")];
-    meta.extend([field("for", &t.assignee), field("kind", &t.kind), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
+    meta.extend([field("priority", &t.priority), field("for", &t.assignee), field("kind", &t.kind), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
     out.push(meta.join("  "));
     if let Some(p) = t.parent_id {
         if g.t.contains_key(&p) {

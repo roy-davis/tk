@@ -11,7 +11,10 @@ SQLite cache. Every command is one call with no prompts. Ids are `12`, `#12` or 
 
 ## The working loop
 
-1. `tk next` — the first ready ticket, shown in full. (Or `tk ready` to see the queue.)
+1. `tk next` — the next ready ticket, shown in full. (Or `tk ready` to see the queue.)
+   If it ends with **Choose:**, nothing separates the first few ready tickets. Ask the user
+   which to start, recommending the one it names, unless they told you to carry on without
+   asking. If you already have a ticket in progress, finish that first.
 2. `tk start B1` — marks it `doing`. Refused if it is blocked; the error names what to run.
 3. Read only what the ticket's **Context budget** names. Do the work.
 4. `tk note B1 "<finding or decision>"` — as you go, short.
@@ -20,6 +23,11 @@ SQLite cache. Every command is one call with no prompts. Ids are `12`, `#12` or 
 
 Ready means: open, every blocker done or cancelled (its parent's blockers too), and no
 open sub-tickets. A parent with open sub-tickets is a container; work its sub-tickets.
+
+Order of ready tickets: priority (`[urgent]`, `[high]`, normal, `[low]`), then tickets that
+follow on from the one you just finished (it blocked them, or shares their parent), then
+milestone order, then whichever unblocks the most work, then age. Set a priority only when
+the user says something matters more; blockers, not priority, decide what can start.
 
 Tickets marked `[for <name>]` belong to a person (assets, accounts, decisions only they can
 make). `tk next`, `tk ready` and `tk context` leave them out and `tk start` refuses them. When
@@ -48,7 +56,7 @@ Reading:
 | Command | Use |
 | --- | --- |
 | `tk context` | Session start summary (the hook already ran it) |
-| `tk next` | First ready ticket in full |
+| `tk next` | Next ready ticket in full, with why, or **Choose:** when it is the user's call |
 | `tk ready [--project p] [--milestone m] [--kind k]` | Ready tickets, one line each |
 | `tk show B1 [--notes all]` | One ticket: body, blockers, sub-tickets, latest 5 notes |
 | `tk tree [B1]` | Parent and sub-ticket hierarchy |
@@ -59,7 +67,7 @@ Writing (each prints the resulting one-line ticket):
 
 | Command | Effect |
 | --- | --- |
-| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person |
+| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person; `--priority high` |
 | `tk edit B1 --title ... --body -` | Change only the fields given; `""` clears a field |
 | `tk start B1` / `tk done B1 [--note -]` | Begin / finish |
 | `tk cancel B1 --note "why"` / `tk reopen B1` | Abandon / reopen |

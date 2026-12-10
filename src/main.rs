@@ -170,6 +170,9 @@ enum Cmd {
         /// A person to do it; leave out for the agent (Claude)
         #[arg(long)]
         assignee: Option<String>,
+        /// urgent, high, normal (the default) or low
+        #[arg(long)]
+        priority: Option<String>,
         /// Comma-separated ids or codes that block this ticket
         #[arg(long, value_delimiter = ',')]
         blocked_by: Vec<String>,
@@ -195,6 +198,9 @@ enum Cmd {
         /// A person's name; "claude" or "" gives it back to the agent
         #[arg(long)]
         assignee: Option<String>,
+        /// urgent, high, normal or low
+        #[arg(long)]
+        priority: Option<String>,
         /// "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
         body: Option<String>,
@@ -334,6 +340,7 @@ pub struct NewTicket {
     pub milestone: Option<String>,
     pub parent: Option<String>,
     pub assignee: Option<String>,
+    pub priority: Option<String>,
     pub blocked_by: Vec<String>,
     pub body: String,
 }
@@ -344,6 +351,7 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
     if title.is_empty() {
         return Err(fail!("The title is empty. Run tk add \"<title>\"."));
     }
+    let priority = model::normalise_priority(n.priority.clone())?;
     s.write(|c, g| {
         let code = opt(&n.code).flatten();
         if let Some(cd) = &code {
@@ -372,6 +380,7 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
             milestone: opt(&n.milestone).flatten(),
             parent_id: parent,
             assignee: model::normalise_assignee(n.assignee.clone()),
+            priority: priority.clone(),
             body: n.body.clone(),
             created_at: at.clone(),
             updated_at: at.clone(),
@@ -419,12 +428,17 @@ pub struct TicketEdit {
     pub milestone: Option<String>,
     pub parent: Option<String>,
     pub assignee: Option<String>,
+    pub priority: Option<String>,
     pub body: Option<String>,
     pub blocked_by: Option<Vec<String>>,
 }
 
 /// Apply a TicketEdit in one write transaction. Returns whether anything changed.
 pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, Graph, bool)> {
+    let priority = match &e.priority {
+        Some(p) => Some(model::normalise_priority(Some(p.clone()))?),
+        None => None,
+    };
     let mut changed = false;
     let (id, g) = s.write(|c, g| {
         let id = g.resolve(raw_id)?;
@@ -461,6 +475,9 @@ pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, 
         }
         if let Some(a) = &e.assignee {
             set("assignee", t.assignee.as_deref(), model::normalise_assignee(Some(a.clone())))?;
+        }
+        if let Some(p) = &priority {
+            set("priority", t.priority.as_deref(), p.clone())?;
         }
         if let Some(b) = &e.body {
             set("body", Some(&t.body), Some(b.clone()))?;
@@ -603,7 +620,37 @@ const NARROW: &str = "Narrow with --project, --milestone, --kind or --assignee, 
 /// Ready tickets for tk ready / tk next: the agent's unless --assignee names someone (or all).
 fn ready_ids(g: &Graph, f: &Filters) -> Vec<i64> {
     let base = if f.assignee.is_some() { g.ready() } else { g.ready_for_agent() };
-    filter(g, base, f)
+    let mut ids = filter(g, base, f);
+    g.next_order(&mut ids);
+    ids
+}
+
+/// The line under tk next: why this ticket, or, when nothing separates the first few
+/// ready tickets, that the user should choose.
+fn next_choice(g: &Graph, tied: &[i64]) -> String {
+    let first = tied[0];
+    if tied.len() == 1 {
+        let why = g.reasons(first);
+        return if why.is_empty() {
+            format!("Next: {}, the only ready ticket.", g.name(first))
+        } else {
+            format!("Next: {} ({}).", g.name(first), why.join(", "))
+        };
+    }
+    let shown = tied.len().min(6);
+    let mut out = vec![format!(
+        "Choose: {} tickets are equally ready, with no priority, follow-on or unblocking to separate them:",
+        tied.len()
+    )];
+    out.extend(render::lines(g, &tied[..shown], &[]).into_iter().map(|l| format!("  {l}")));
+    if tied.len() > shown {
+        out.push(format!("  … {} more. Run tk ready.", tied.len() - shown));
+    }
+    out.push(format!(
+        "Ask the user which to start, recommending {} (first in plan order), unless they told you to carry on without asking. Run tk edit <id> --priority high to settle it for next time.",
+        g.name(first)
+    ));
+    out.join("\n")
 }
 
 /// "2 ready for people (Sam: C4, C5). Run tk ready --assignee all." or None.
@@ -687,9 +734,21 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Next { assignee, json } => {
             let (_s, g) = open_read()?;
             let f = Filters { project: None, milestone: None, kind: None, assignee };
-            match ready_ids(&g, &f).first() {
-                Some(id) if json => println!("{}", serde_json::to_string_pretty(&render::ticket_json(&g, *id, true))?),
-                Some(id) => println!("{}", render::show(&g, *id, false)),
+            let ids = ready_ids(&g, &f);
+            let tied = g.tied_with_first(&ids);
+            match ids.first() {
+                Some(id) if json => {
+                    let mut v = render::ticket_json(&g, *id, true);
+                    v["why"] = serde_json::json!(g.reasons(*id));
+                    v["choice"] = serde_json::json!(if tied.len() > 1 { "ask" } else { "clear" });
+                    v["tied_with"] = serde_json::json!(tied[1..].iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>());
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                Some(id) => {
+                    println!("{}", render::show(&g, *id, false));
+                    println!();
+                    println!("{}", next_choice(&g, &tied));
+                }
                 None if json => println!("null"),
                 None => {
                     let doing: Vec<String> = g.t.values().filter(|t| t.status == "doing").map(|t| g.name(t.id)).collect();
@@ -790,7 +849,7 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Add { title, code, kind, project, milestone, parent, assignee, blocked_by, body } => {
+        Cmd::Add { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, body } => {
             let title = title.trim().to_string();
             if title.is_empty() {
                 return Err(fail!("The title is empty. Run tk add \"<title>\"."));
@@ -800,7 +859,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 None => String::new(),
             };
             let mut s = Store::open()?;
-            let new = NewTicket { title, code, kind, project, milestone, parent, assignee, blocked_by, body };
+            let new = NewTicket { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, body };
             let (id, g) = create_ticket(&mut s, &new)?;
             if let Some(w) = brief_warning(&new.body, &g.name(id)) {
                 eprintln!("Warning: {w}");
@@ -808,16 +867,16 @@ fn run(cmd: Cmd) -> Result<()> {
             println!("{}", render::line(&g, id));
             Ok(())
         }
-        Cmd::Edit { id, title, code, kind, project, milestone, parent, assignee, body } => {
+        Cmd::Edit { id, title, code, kind, project, milestone, parent, assignee, priority, body } => {
             let body = match body {
                 Some(b) => Some(text_arg(&b)?),
                 None => None,
             };
             let mut s = Store::open()?;
-            let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, body, blocked_by: None };
+            let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, priority, body, blocked_by: None };
             let (id, g, changed) = edit_ticket(&mut s, &id, &e)?;
             if !changed {
-                return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee or --body."));
+                return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee, --priority or --body."));
             }
             println!("{}", render::line(&g, id));
             Ok(())
@@ -1020,7 +1079,9 @@ fn context(full: bool, json: bool) -> Result<()> {
     let s = Store::open_at(dir.clone())?;
     let g = s.graph()?;
     let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
-    let ready = g.ready_for_agent();
+    let mut ready = g.ready_for_agent();
+    g.next_order(&mut ready);
+    let tied = g.tied_with_first(&ready);
     let people = g.for_people();
     let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
     let open = g.t.values().filter(|t| t.status == "open").count();
@@ -1030,6 +1091,7 @@ fn context(full: bool, json: bool) -> Result<()> {
             "in_progress": doing.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "ready": ready.iter().take(5).map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "ready_total": ready.len(),
+            "choice": if tied.len() > 1 { "ask" } else { "clear" },
             "blocked_total": blocked,
             "for_people": people.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "conventions": conventions,
@@ -1064,6 +1126,13 @@ fn context(full: bool, json: bool) -> Result<()> {
             out.push("Ready:".into());
         }
         out.extend(render::lines(&g, shown, &[]));
+        if tied.len() > 1 && doing.is_empty() {
+            let names: Vec<String> = tied.iter().map(|i| g.name(*i)).collect();
+            out.push(format!(
+                "Nothing separates {} (no priority, follow-on or unblocking). Ask the user which to start before you take one.",
+                names.join(", ")
+            ));
+        }
     }
     if !people.is_empty() {
         let shown = &people[..people.len().min(5)];

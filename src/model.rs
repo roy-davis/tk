@@ -88,6 +88,9 @@ pub struct Ticket {
     pub notes: Vec<Note>,
     #[serde(default)]
     pub parent_id: Option<i64>,
+    /// urgent, high or low. None means normal; left out of the JSON when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -111,6 +114,39 @@ pub fn assignee_matches(assignee: &Option<String>, want: &str) -> bool {
         None => want.eq_ignore_ascii_case("claude"),
         Some(a) => a.eq_ignore_ascii_case(want.trim()),
     }
+}
+
+/// The priority to store: "normal" or blank is stored as None. An unknown word is refused.
+pub fn normalise_priority(p: Option<String>) -> Result<Option<String>> {
+    let Some(p) = p else { return Ok(None) };
+    let p = p.trim().to_lowercase();
+    match p.as_str() {
+        "" | "normal" => Ok(None),
+        "urgent" | "high" | "low" => Ok(Some(p)),
+        _ => Err(Fail(format!("Unknown priority \"{p}\". Use urgent, high, normal or low."))),
+    }
+}
+
+/// 0 for urgent through 3 for low; anything unknown counts as normal.
+pub fn priority_rank(p: &Option<String>) -> u8 {
+    match p.as_deref() {
+        Some("urgent") => 0,
+        Some("high") => 1,
+        Some("low") => 3,
+        _ => 2,
+    }
+}
+
+/// Why a ticket comes where it does in tk next order.
+#[derive(Clone, Debug)]
+pub struct Rank {
+    pub priority: u8,
+    /// It follows on from the agent's most recently finished ticket.
+    pub follows: Option<i64>,
+    /// Position of its milestone in plan order (the milestone's first ticket id); None without one.
+    pub milestone: Option<i64>,
+    /// Unfinished tickets that wait on it, directly or further down the chain.
+    pub unblocks: usize,
 }
 
 pub fn unfinished(status: &str) -> bool {
@@ -221,6 +257,90 @@ impl Graph {
     /// Ready tickets for the agent: those not assigned to a person.
     pub fn ready_for_agent(&self) -> Vec<i64> {
         self.ready().into_iter().filter(|id| self.get(*id).assignee.is_none()).collect()
+    }
+
+    /// The agent's most recently finished ticket, which "follows on" is judged against.
+    pub fn last_done_by_agent(&self) -> Option<i64> {
+        self.t
+            .values()
+            .filter(|t| t.status == "done" && t.assignee.is_none())
+            .filter_map(|t| t.closed_at.as_ref().map(|c| (c, t.id)))
+            .max()
+            .map(|(_, id)| id)
+    }
+
+    /// Unfinished tickets that wait on this one through blocks links, at any depth.
+    pub fn unblocks(&self, id: i64) -> usize {
+        let mut seen = HashSet::new();
+        let mut queue: VecDeque<i64> = self.blocked_by_this(id).iter().copied().collect();
+        while let Some(x) = queue.pop_front() {
+            if !seen.insert(x) {
+                continue;
+            }
+            queue.extend(self.blocked_by_this(x).iter().copied());
+            queue.extend(self.children_of(x).iter().copied());
+        }
+        seen.iter().filter(|x| **x != id && self.t.get(x).is_some_and(|t| unfinished(&t.status))).count()
+    }
+
+    pub fn rank(&self, id: i64, last: Option<i64>) -> Rank {
+        let t = self.get(id);
+        let follows = last.filter(|l| {
+            let lt = self.get(*l);
+            self.blockers_of(id).contains(l) || (t.parent_id.is_some() && t.parent_id == lt.parent_id)
+        });
+        let milestone = t.milestone.as_ref().map(|m| {
+            self.t.values().filter(|o| o.milestone.as_ref() == Some(m)).map(|o| o.id).min().unwrap_or(id)
+        });
+        Rank { priority: priority_rank(&t.priority), follows, milestone, unblocks: self.unblocks(id) }
+    }
+
+    /// Sort ids into tk next order: priority, then work that follows on from the agent's
+    /// last finished ticket, then milestone order, then whatever unblocks the most, then id.
+    pub fn next_order(&self, ids: &mut [i64]) {
+        let last = self.last_done_by_agent();
+        let ranks: HashMap<i64, Rank> = ids.iter().map(|i| (*i, self.rank(*i, last))).collect();
+        ids.sort_by_key(|i| {
+            let r = ranks.get(i).unwrap();
+            (r.priority, r.follows.is_none(), r.milestone.unwrap_or(i64::MAX), std::cmp::Reverse(r.unblocks), *i)
+        });
+    }
+
+    /// For ids already in next order: the first ticket and every other one that nothing
+    /// separates from it (same priority, same follow-on, same milestone or none, same
+    /// unblock count). More than one means the choice is the user's.
+    pub fn tied_with_first(&self, ordered: &[i64]) -> Vec<i64> {
+        let Some(first) = ordered.first() else { return Vec::new() };
+        let last = self.last_done_by_agent();
+        let a = self.rank(*first, last);
+        let mut out = vec![*first];
+        for id in &ordered[1..] {
+            let b = self.rank(*id, last);
+            let same_ms = a.milestone.is_none() || b.milestone.is_none() || a.milestone == b.milestone;
+            if b.priority == a.priority && b.follows.is_some() == a.follows.is_some() && same_ms && b.unblocks == a.unblocks {
+                out.push(*id);
+            }
+        }
+        out
+    }
+
+    /// Plain reasons for a ticket's place, such as "high priority" or "unblocks 3".
+    pub fn reasons(&self, id: i64) -> Vec<String> {
+        let r = self.rank(id, self.last_done_by_agent());
+        let mut out = Vec::new();
+        if let Some(p) = &self.get(id).priority {
+            out.push(format!("{p} priority"));
+        }
+        if let Some(l) = r.follows {
+            out.push(format!("follows on from {}", self.name(l)));
+        }
+        if let Some(m) = &self.get(id).milestone {
+            out.push(format!("milestone {m}"));
+        }
+        if r.unblocks > 0 {
+            out.push(format!("unblocks {}", r.unblocks));
+        }
+        out
     }
 
     /// Unfinished tickets assigned to people, for "waiting on people" lines.

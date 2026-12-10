@@ -2,7 +2,7 @@
 
 A local SQLite ticket tracker for coding agents. One binary, offline, one command per intent.
 
-![The tk serve page for a sample project, Old MacDonald's farm: tickets grouped by status, with blockers, milestones, kinds and assignees, and a progress sidebar](docs/images/tickets.png)
+![The tk serve page for a sample project, Old MacDonald's farm: tickets grouped by status, with priorities, the agent's next ticket, blockers, milestones, kinds and assignees, and a progress sidebar](docs/images/tickets.png)
 
 ## Install
 
@@ -32,7 +32,7 @@ the start of each session.
 
 ```sh
 tk add "B1 · Daily feed log" --code B1 --blocked-by A1 --body - < brief.md
-tk next                     # first ready ticket, in full
+tk next                     # next ready ticket, in full, and why it is next
 tk start B1
 tk note B1 "recording feed in kg"
 tk done B1 --note - < report.md
@@ -58,6 +58,28 @@ tk edit C4 --assignee claude   # hand it back to the agent
 `tk context` lists them separately so an agent can say what its work is waiting on, and an
 agent's `tk start` on one is refused. In one-line output they show as `[for Sam]`. The
 assignee is left out of `tickets.jsonl` for Claude's tickets, so existing lines don't change.
+
+### Which ticket is next
+
+Blockers decide what can start. Among the ready tickets, `tk next` and `tk ready` put first:
+
+1. **Priority.** `urgent`, `high`, `normal` (the default) or `low`, set with `--priority` on
+   `tk add` or `tk edit`. Lists show `[urgent]`, `[high]` and `[low]`.
+2. **Follow-on work.** Tickets the agent's last finished ticket was blocking, or its siblings
+   under the same parent, so it carries on where it left off.
+3. **Milestone order.** Milestones in the order their first ticket was created, so M1 is
+   finished before M2.
+4. **Unblocking.** The ticket that most other unfinished tickets wait on, directly or further
+   down the chain.
+5. **Age.** Oldest first.
+
+`tk next` ends with the reason, such as `Next: B2 (follows on from B1, milestone M2, unblocks 3).`
+When nothing in 1, 2 and 4 separates the first few, and they share a milestone or have none,
+it lists them under `Choose:` and tells the agent to ask you which to start. `tk context` says
+the same at the start of a session. Setting a priority settles it. In the browser, the ready
+group is in this order, with **Up next** or **Claude will ask** on the first tickets.
+
+Normal priority is left out of `tickets.jsonl`, so existing lines don't change.
 
 ## Checking progress in the browser
 

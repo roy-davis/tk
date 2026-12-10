@@ -170,6 +170,11 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
         if let Some(c) = &t.code {
             codes.entry(c.clone()).or_default().push(t.id);
         }
+        if let Some(p) = &t.priority
+            && crate::model::normalise_priority(Some(p.clone())).ok().flatten().as_deref() != Some(p.as_str())
+        {
+            rep.problems.push(format!("#{} has unknown priority \"{p}\". Run tk edit {} --priority normal.", t.id, t.id));
+        }
         if !STATUSES.contains(&t.status.as_str()) {
             rep.problems.push(format!("#{} has unknown status \"{}\". Run tk edit or tk reopen {}.", t.id, t.status, t.id));
         }

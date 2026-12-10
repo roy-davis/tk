@@ -84,7 +84,7 @@ Done when: 24px and 48px SVGs for each place are in assets/icons/places/.
 Context budget: docs/brand.md "Icons".
 BRIEF
 
-human add "C5 · Photograph the hen house" --code C5 --kind asset --milestone M3 --assignee Sam --body - <<'BRIEF'
+human add "C5 · Photograph the hen house" --code C5 --kind asset --milestone M3 --assignee Sam --priority urgent --body - <<'BRIEF'
 Job: a wide photo of the hen house for the Eggs screen header. Actor: Sam.
 Done when: a 2400px-wide JPEG is in assets/photos/hen-house.jpg.
 Context budget: none.
@@ -104,7 +104,7 @@ Context budget: docs/eggs.md §1."
 human add "C1b · Weekly egg total" --code C1b --kind slice --milestone M3 --parent C1 --body "Done when: the week's total matches the sum of the daily counts in the test.
 Context budget: docs/eggs.md §2."
 
-human add "C2 · Milk yield chart" --code C2 --kind slice --milestone M3 --blocked-by A1 --body - <<'BRIEF'
+human add "C2 · Milk yield chart" --code C2 --kind slice --milestone M3 --blocked-by A1 --priority high --body - <<'BRIEF'
 Job: chart litres of milk per cow per day. Actor: Old MacDonald.
 Must already exist: animal register (A1).
 Done when: the chart for Daisy shows the last 30 days and matches samples/milk-daisy.csv.
@@ -112,7 +112,7 @@ Context budget: docs/milk.md §1; samples/milk-daisy.csv.
 Source: docs/delivery-plan.md M3.
 BRIEF
 
-human add "Set up the vet's portal account" --kind chore --assignee "Old MacDonald" --body "Done when: the vet can log in and see the animal register.
+human add "Set up the vet's portal account" --kind chore --assignee "Old MacDonald" --priority low --body "Done when: the vet can log in and see the animal register.
 Context budget: none."
 human add "Duck pond depth gauge reads zero after rain" --kind bug --milestone M1 --body - <<'BRIEF'
 Job: the pond gauge shows 0 cm for an hour after heavy rain. Actor: the farmhand.

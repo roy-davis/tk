@@ -266,6 +266,7 @@ fn edit(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
         milestone: text(&v, "milestone"),
         parent: text(&v, "parent"),
         assignee: text(&v, "assignee"),
+        priority: text(&v, "priority"),
         body: text(&v, "body").map(clean_body),
         blocked_by: list(&v, "blocked_by")?,
     };
@@ -287,6 +288,7 @@ fn add_ticket(dir: &Path, raw: &[u8]) -> Reply {
         milestone: text("milestone"),
         parent: text("parent"),
         assignee: text("assignee"),
+        priority: text("priority"),
         blocked_by,
         body: clean_body(text("body").unwrap_or_default()),
     };
@@ -366,6 +368,7 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
         tickets.push(json!({
             "id": id, "num": g.num(*id), "name": g.name(*id), "code": t.code, "title": t.title,
             "status": t.status, "kind": t.kind, "project": t.project, "milestone": t.milestone, "assignee": t.assignee,
+            "priority": t.priority.as_deref().unwrap_or("normal"),
             "parent_id": t.parent_id, "ready": ready, "blocked": blocked, "blocked_by": blocked_by,
             "open_children": g.open_children(*id), "children": g.children_of(*id),
             "created_at": t.created_at, "updated_at": t.updated_at, "closed_at": t.closed_at,
@@ -382,6 +385,11 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
             ));
         }
     }
+    let mut next = g.ready();
+    g.next_order(&mut next);
+    let agent_next: Vec<i64> = next.iter().copied().filter(|i| g.get(*i).assignee.is_none()).collect();
+    let tied = g.tied_with_first(&agent_next);
+    let why: serde_json::Map<String, Value> = next.iter().map(|i| (i.to_string(), json!(g.reasons(*i)))).collect();
     activity.sort_by(|a, b| b.0.cmp(&a.0));
     activity.truncate(60);
     Ok(json!({
@@ -391,6 +399,9 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
         "problems": s.problems().unwrap_or_default(),
         "counts": counts,
         "tickets": tickets,
+        "next_order": next,
+        "next": { "first": agent_next.first(), "tied": if tied.len() > 1 { tied } else { Vec::new() } },
+        "why": why,
         "activity": activity.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
     }))
 }

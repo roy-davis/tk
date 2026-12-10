@@ -215,6 +215,7 @@ Technical and product risks found in the material, gaps, and contradictions betw
 | Requires ← slice code | `--blocked-by <code>,<code>` |
 | Bounded context or slice type | `--kind` (one label, as `.tk/planning.md` says, else `slice`) |
 | Project | `--project`, if `.tk/planning.md` names one |
+| Priority | Leave it out. Blockers and milestones already set the order; add `--priority high` or `urgent` only where the user said something matters more |
 | Work only a person can do | `--assignee <name>`: assets, accounts, credentials, sign-offs. Ask the user who, unless `.tk/planning.md` says. Agents skip these tickets, so make them block the slices that need them |
 
 Codes: short and stable, unique among existing tickets (`tk list --all` shows them). Follow
