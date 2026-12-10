@@ -12,14 +12,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The tickets.jsonl format version, recorded in config.json.
 pub const SCHEMA: i64 = 1;
+/// The SQLite cache layout. A change rebuilds the cache from tickets.jsonl.
+const CACHE: i64 = 2;
 pub const JSONL: &str = "tickets.jsonl";
 
 const DDL: &str = "
 CREATE TABLE tickets(
   id INTEGER PRIMARY KEY, code TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
   kind TEXT, project TEXT, milestone TEXT, parent_id INTEGER, body TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT);
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT, assignee TEXT);
 CREATE INDEX tickets_code ON tickets(code);
 CREATE TABLE relations(
   from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, type TEXT NOT NULL, created_at TEXT,
@@ -130,11 +133,11 @@ fn set_meta(c: &Connection, key: &str, value: &str) -> Result<()> {
 
 pub fn insert_ticket(c: &Connection, t: &Ticket) -> Result<()> {
     c.execute(
-        "INSERT INTO tickets(id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO tickets(id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             t.id, t.code, t.title, t.status, t.kind, t.project, t.milestone, t.parent_id, t.body,
-            t.created_at, t.updated_at, t.closed_at
+            t.created_at, t.updated_at, t.closed_at, t.assignee
         ],
     )?;
     for r in &t.relations {
@@ -197,7 +200,7 @@ fn sync_locked(c: &Connection, dir: &Path) -> Result<()> {
 pub fn load(c: &Connection) -> Result<BTreeMap<i64, Ticket>> {
     let mut map = BTreeMap::new();
     let mut st = c.prepare(
-        "SELECT id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at FROM tickets",
+        "SELECT id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee FROM tickets",
     )?;
     let rows = st.query_map([], |r| {
         Ok(Ticket {
@@ -213,6 +216,7 @@ pub fn load(c: &Connection) -> Result<BTreeMap<i64, Ticket>> {
             created_at: r.get(9)?,
             updated_at: r.get(10)?,
             closed_at: r.get(11)?,
+            assignee: r.get(12)?,
             notes: Vec::new(),
             relations: Vec::new(),
         })
@@ -271,18 +275,18 @@ impl Store {
     /// The database is a cache: a schema change rebuilds it rather than migrating it.
     fn ensure_schema(&mut self) -> Result<()> {
         let v: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v == SCHEMA {
+        if v == CACHE {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v != SCHEMA {
+        if v != CACHE {
             tx.execute_batch(
                 "DROP TABLE IF EXISTS tickets; DROP TABLE IF EXISTS relations;
                  DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS meta;",
             )?;
             tx.execute_batch(DDL)?;
-            tx.execute_batch(&format!("PRAGMA user_version={SCHEMA};"))?;
+            tx.execute_batch(&format!("PRAGMA user_version={CACHE};"))?;
         }
         tx.commit()?;
         Ok(())

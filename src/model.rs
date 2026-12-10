@@ -67,6 +67,10 @@ fn default_status() -> String {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Ticket {
+    /// A person's name. None means the ticket is for the agent (Claude). Left out of the
+    /// JSON when None, so tickets.jsonl lines from before assignees stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -93,6 +97,20 @@ pub struct Ticket {
     pub title: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// The assignee to store: "claude" (any case) or blank means the agent, stored as None.
+pub fn normalise_assignee(a: Option<String>) -> Option<String> {
+    a.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("claude"))
+}
+
+/// Whether `want` (a name, "claude", or "all") selects a ticket with this assignee.
+pub fn assignee_matches(assignee: &Option<String>, want: &str) -> bool {
+    match assignee {
+        _ if want.eq_ignore_ascii_case("all") => true,
+        None => want.eq_ignore_ascii_case("claude"),
+        Some(a) => a.eq_ignore_ascii_case(want.trim()),
+    }
 }
 
 pub fn unfinished(status: &str) -> bool {
@@ -198,6 +216,16 @@ impl Graph {
 
     pub fn ready(&self) -> Vec<i64> {
         self.t.keys().copied().filter(|id| self.is_ready(*id)).collect()
+    }
+
+    /// Ready tickets for the agent: those not assigned to a person.
+    pub fn ready_for_agent(&self) -> Vec<i64> {
+        self.ready().into_iter().filter(|id| self.get(*id).assignee.is_none()).collect()
+    }
+
+    /// Unfinished tickets assigned to people, for "waiting on people" lines.
+    pub fn for_people(&self) -> Vec<i64> {
+        self.t.values().filter(|t| t.assignee.is_some() && unfinished(&t.status)).map(|t| t.id).collect()
     }
 
     /// How a ticket is named in messages: its code if it has one, else `#12`.

@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="tk-token" content="{{TK_TOKEN}}">
+<title>tk</title>
+<style>
+:root {
+  --bg: #f7f7f6; --panel: #ffffff; --band: #eeeeec; --hover: #efefed; --ink: #1f1f1e; --ink2: #3d3d3b;
+  --muted: #8b8b86; --line: #e6e6e3; --chip: #ffffff; --chipline: #e3e3e0;
+  --done: #3f9b63; --doing: #e2a427; --ready: #4a7fd6; --blocked: #8e98a6; --open: #a9a9a3; --cancelled: #a9a9a3;
+  --alert: #cf4a3f; --focus: #4a7fd6; --shadow: 0 8px 30px rgba(0,0,0,.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171716; --panel: #1e1e1d; --band: #252523; --hover: #262624; --ink: #ececea; --ink2: #cfcfcc;
+    --muted: #8c8c87; --line: #2e2e2b; --chip: #1e1e1d; --chipline: #353532;
+    --done: #55b47c; --doing: #e8b04a; --ready: #6b98e6; --blocked: #8994a3; --open: #6f6f6a; --cancelled: #6f6f6a;
+    --alert: #e0675b; --shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+svg { flex: none; display: block; }
+
+/* Top bar */
+.top { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 20px; }
+.crumb { font-weight: 600; font-size: 15px; }
+.live { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--done); }
+.dot.off { background: var(--alert); }
+
+.bar2 { display: flex; align-items: center; gap: 8px; padding: 4px 20px 12px; flex-wrap: wrap; }
+.tab { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 14px; cursor: pointer; color: var(--ink2); }
+.tab.on { background: var(--band); border-color: transparent; color: var(--ink); font-weight: 550; }
+.search { margin-left: auto; display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; color: var(--muted); }
+.search input { border: 0; outline: 0; background: none; width: 220px; color: var(--ink); }
+.fchip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--chipline); background: var(--chip); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 13px; margin-left: 4px; }
+.fchip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
+
+.newbtn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
+.newbtn:hover { opacity: .88; }
+.newbtn[hidden] { display: none; }
+.newbtn:not([hidden]) + .search { margin-left: 0; }
+.newbtn:focus-visible, .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.banner { margin: 0 20px 12px; padding: 9px 14px; border: 1px solid var(--alert); border-radius: 8px; color: var(--alert); background: var(--panel); }
+
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 0 20px 40px; align-items: start; }
+@media (max-width: 1050px) { .layout { grid-template-columns: 1fr; } }
+
+/* List */
+.group { margin-bottom: 6px; }
+.ghead { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px; background: var(--band); border: 0; border-radius: 8px; cursor: pointer; text-align: left; }
+.ghead .chev { color: var(--muted); width: 10px; display: grid; place-items: center; transition: transform .12s; }
+.group.closed .chev { transform: rotate(-90deg); }
+.ghead .gname { font-weight: 550; }
+.ghead .gcount { color: var(--muted); }
+.group.closed .rows { display: none; }
+.rows { padding: 2px 0; }
+.row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 38px; padding: 0 14px 0 34px; border: 0; background: none; border-radius: 6px; cursor: pointer; text-align: left; }
+.row:hover { background: var(--hover); }
+.row.ctx .title, .row.ctx .rid { color: var(--muted); }
+.row .rid { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 52px; white-space: nowrap; }
+.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.row .chips { display: flex; gap: 6px; align-items: center; flex: none; }
+.row .who { width: 20px; flex: none; display: grid; place-items: center; }
+.row .who .av { margin: 0; }
+.row .date { color: var(--muted); font-size: 13px; width: 52px; text-align: right; flex: none; }
+.elbow { position: absolute; top: 0; height: 50%; width: 12px; border-left: 1px solid var(--chipline); border-bottom: 1px solid var(--chipline); border-bottom-left-radius: 7px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--chipline); background: var(--chip); border-radius: 999px; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
+.kd { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.empty { color: var(--muted); padding: 10px 34px; font-size: 13px; }
+.row:focus-visible, .ghead:focus-visible, .side-item:focus-visible, .act:focus-visible, .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (max-width: 760px) { .row .chips { display: none; } }
+
+/* Sidebar */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+.card h3 { margin: 0 0 10px; font-size: 14px; font-weight: 550; color: var(--ink2); }
+.chead { display: flex; align-items: center; justify-content: space-between; min-height: 22px; margin: 0 0 10px; }
+.chead h3 { margin: 0; }
+.clear { border: 0; background: none; color: var(--ready); cursor: pointer; font-size: 13px; padding: 2px 6px; margin-right: -6px; border-radius: 5px; }
+.clear:hover { background: var(--hover); }
+.clear:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.side-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; background: none; border-radius: 6px; cursor: pointer; text-align: left; }
+.side-item:hover, .side-item.on { background: var(--hover); }
+.side-item .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.side-item .pc { color: var(--muted); white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.stat .k { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
+.stat .k i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.stat .v { font-size: 17px; font-weight: 550; margin: 2px 0 0 15px; font-variant-numeric: tabular-nums; }
+.pbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--band); margin: 14px 0 4px; }
+.pbar span { display: block; height: 100%; }
+.pnote { color: var(--muted); font-size: 12.5px; }
+
+/* Activity */
+.feed { max-width: 900px; }
+.day { color: var(--muted); font-size: 13px; font-weight: 550; margin: 16px 0 6px 4px; }
+.day:first-child { margin-top: 4px; }
+.act { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 12px; border: 0; background: none; border-radius: 8px; cursor: pointer; text-align: left; }
+.act:hover { background: var(--hover); }
+div.act { cursor: default; } div.act:hover { background: none; }
+.av { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 650; color: #fff; flex: none; margin-top: 1px; }
+.act .main { flex: 1; min-width: 0; }
+.act .line1 { color: var(--ink2); }
+.act .line1 b { color: var(--ink); font-weight: 550; }
+.act .txt { color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.act .when { color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+/* Ticket peek */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.18); opacity: 0; pointer-events: none; transition: opacity .15s; }
+.peek { position: fixed; top: 10px; right: 10px; bottom: 10px; width: min(680px, calc(100% - 20px)); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: var(--shadow); overflow: auto; padding: 18px 24px 40px; transform: translateX(110%); transition: transform .16s ease; }
+body.open .scrim { opacity: 1; pointer-events: auto; } body.open .peek { transform: none; }
+.peek .hd { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.peek .x { margin-left: auto; border: 1px solid var(--line); background: none; border-radius: 6px; width: 28px; height: 28px; cursor: pointer; color: var(--muted); font-size: 16px; }
+.peek h2 { font-size: 21px; font-weight: 600; margin: 12px 0 14px; }
+.props { display: grid; grid-template-columns: 110px 1fr; gap: 9px 12px; margin-bottom: 18px; font-size: 13.5px; }
+.props .pk { color: var(--muted); }
+.props .pv { display: flex; align-items: center; gap: 7px; min-width: 0; }
+pre.body { white-space: pre-wrap; word-wrap: break-word; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); padding: 12px 14px; border-radius: 8px; margin: 0; }
+.peek h4 { font-size: 13px; color: var(--muted); font-weight: 550; margin: 22px 0 4px; }
+.dnote { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dnote .nh { font-size: 12.5px; color: var(--muted); margin-bottom: 3px; }
+.dnote pre { white-space: pre-wrap; word-wrap: break-word; margin: 0; font: inherit; }
+.stbtn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid transparent; background: none; border-radius: 6px; padding: 2px 8px; margin-left: -9px; cursor: pointer; color: var(--ink); }
+.stbtn:hover, .stbtn[aria-expanded="true"] { background: var(--hover); border-color: var(--line); }
+.stbtn .wait { color: var(--muted); }
+.pv.rel { position: relative; }
+.menu { position: absolute; top: calc(100% + 4px); left: -9px; z-index: 5; min-width: 190px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow); padding: 4px; }
+.menu[hidden] { display: none; }
+.mi { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; border-radius: 6px; padding: 7px 9px; cursor: pointer; text-align: left; color: var(--ink); }
+.mi:hover, .mi:focus-visible { background: var(--hover); outline: none; }
+.mi .tick { margin-left: auto; color: var(--muted); }
+.mi .sub { color: var(--muted); font-size: 12.5px; }
+.perr { color: var(--alert); font-size: 13px; margin: -8px 0 14px; }
+.perr:empty { display: none; }
+.cbox { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 12px 14px; margin: -4px 0 16px; }
+.cbox[hidden] { display: none; }
+.cbox label { display: block; font-size: 13px; font-weight: 550; color: var(--ink2); margin-bottom: 6px; }
+.cbox label .opt { font-weight: 450; color: var(--muted); }
+.cbox textarea, .composer textarea { width: 100%; border: 1px solid var(--chipline); background: var(--panel); color: var(--ink); border-radius: 7px; padding: 8px 10px; font: inherit; font-size: 14px; resize: vertical; }
+.cbox textarea:focus, .composer textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
+.crow { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.crow .bad { color: var(--alert); font-size: 12.5px; margin-right: auto; }
+.composer { margin: 6px 0 4px; }
+.btn.danger { background: var(--alert); border-color: var(--alert); color: #fff; }
+.toast { display: flex; align-items: flex-start; gap: 14px; }
+.toast .tb { border: 0; background: none; color: inherit; font-weight: 650; cursor: pointer; padding: 0; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.toast.bad { background: var(--alert); color: #fff; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.hint { color: var(--muted); font-size: 12.5px; margin-top: 22px; }
+.subbtn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 3px 10px; cursor: pointer; color: var(--ink2); font-size: 13px; }
+.subbtn:hover { background: var(--hover); }
+
+/* New ticket form */
+.form { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; margin-top: 14px; }
+.form .full { grid-column: 1 / -1; }
+.field label, .field .lab { display: block; font-size: 13px; font-weight: 550; color: var(--ink2); margin-bottom: 5px; }
+.field .opt { color: var(--muted); font-weight: 450; }
+.field input, .field select, .field textarea { width: 100%; border: 1px solid var(--chipline); background: var(--panel); color: var(--ink); border-radius: 7px; padding: 7px 10px; font-size: 14px; }
+.field textarea { font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; min-height: 220px; }
+.field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
+.field input.title { font-size: 17px; font-weight: 550; padding: 9px 12px; }
+.field .help { color: var(--muted); font-size: 12.5px; margin-top: 5px; }
+.field .bad { color: var(--alert); font-size: 12.5px; margin-top: 5px; }
+.picked { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.picked:empty { display: none; }
+.picked .chip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 0 0 2px; font-size: 14px; line-height: 1; }
+.ferr { grid-column: 1 / -1; color: var(--alert); border: 1px solid var(--alert); border-radius: 8px; padding: 9px 12px; }
+.ferr:empty { display: none; }
+.actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+.btn { border: 1px solid var(--chipline); background: var(--panel); border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.btn:disabled { opacity: .55; cursor: default; }
+.actions .kbd { color: var(--muted); font-size: 12.5px; margin-left: auto; }
+.toast { position: fixed; left: 20px; bottom: 20px; max-width: 460px; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 11px 14px; box-shadow: var(--shadow); font-size: 13.5px; }
+.toast .tw { opacity: .75; margin-top: 3px; font-size: 12.5px; }
+.bhead { display: flex; align-items: center; margin: 0 0 8px; }
+.bhead h4 { margin: 0; }
+.rawbtn { margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 12.5px; padding: 2px 4px; }
+.rawbtn:hover { color: var(--ink); }
+.brief { display: grid; grid-template-columns: 132px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; line-height: 1.55; }
+.brief > dt, .brief > dd { margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); }
+.brief > dt:first-of-type, .brief > dt:first-of-type + dd { border-top: 0; }
+.brief > dt { color: var(--muted); font-size: 13px; font-weight: 550; background: var(--bg); }
+.brief > dd p { margin: 0 0 6px; } .brief > dd p:last-child { margin-bottom: 0; }
+.brief > dd ul { margin: 0; padding-left: 18px; } .brief > dd li { margin: 1px 0; }
+.brief.plain { display: block; padding: 12px 14px; }
+.brief.plain p { margin: 0 0 8px; } .brief.plain p:last-child { margin: 0; }
+.brief code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--band); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.tref { border: 1px solid var(--chipline); background: var(--chip); border-radius: 5px; padding: 0 5px; font-size: 12.5px; cursor: pointer; color: var(--ready); }
+.tref:hover { border-color: var(--ready); }
+@media (max-width: 640px) { .brief { grid-template-columns: 1fr; } .brief > dd { border-top: 0; padding-top: 0; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="crumb" id="project">tk</div>
+  <div class="live"><span class="dot" id="dot"></span><span id="updated">Loading…</span></div>
+</div>
+<div class="bar2">
+  <button class="tab on" id="tab-tickets" type="button">Tickets</button>
+  <button class="tab" id="tab-activity" type="button">Activity</button>
+  <span id="fchips"></span>
+  <button class="newbtn" id="new" type="button" hidden title="New ticket (C)"><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>New ticket</button>
+  <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" placeholder="Search tickets  /" aria-label="Search tickets"></label>
+</div>
+<div id="banner"></div>
+<div class="layout">
+  <main id="main"></main>
+  <aside id="side"></aside>
+</div>
+<div class="scrim" id="scrim"></div>
+<div class="peek" id="peek" role="dialog" aria-modal="true" aria-labelledby="p-title"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+let S = null, byId = new Map(), openId = null, openStamp = null, tab = "tickets";
+const TOKEN = document.querySelector('meta[name="tk-token"]').content;
+let formOpen = false, formDirty = false;
+const F = { milestone: "", kind: "", assignee: "", q: "" };
+const collapsed = new Set(JSON.parse(localStorage.getItem("tk-collapsed") || '["done","cancelled"]'));
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) { if (v) e.addEventListener(k.slice(2), v); }
+    else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k !== null && k !== undefined && k !== false) e.append(k instanceof Node ? k : String(k));
+  return e;
+}
+function svg(w, parts) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("width", w); s.setAttribute("height", w); s.setAttribute("viewBox", "0 0 16 16"); s.setAttribute("aria-hidden", "true");
+  for (const [tag, a] of parts) { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) n.setAttribute(k, v); s.append(n); }
+  return s;
+}
+
+// Status glyphs: plain circles, one per lane.
+const C = (v) => `var(--${v})`;
+function glyph(l, w = 15) {
+  switch (l) {
+    case "doing": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("doing"), "stroke-width": 1.5 }], ["path", { d: "M8 4a4 4 0 0 1 0 8z", fill: C("doing") }]]);
+    case "ready": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("ready"), "stroke-width": 1.5 }]]);
+    case "blocked": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("blocked"), "stroke-width": 1.5 }], ["path", { d: "M5.2 8h5.6", stroke: C("blocked"), "stroke-width": 1.6, "stroke-linecap": "round" }]]);
+    case "open": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("open"), "stroke-width": 1.5, "stroke-dasharray": "2.2 2.2" }]]);
+    case "done": return svg(w, [["circle", { cx: 8, cy: 8, r: 7, fill: C("done") }], ["path", { d: "M5 8.2l2 2 4-4.2", fill: "none", stroke: "#fff", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round" }]]);
+    case "cancelled": return svg(w, [["circle", { cx: 8, cy: 8, r: 7, fill: C("cancelled") }], ["path", { d: "M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8", stroke: "#fff", "stroke-width": 1.5, "stroke-linecap": "round" }]]);
+  }
+  return svg(w, []);
+}
+function ring(done, total) {
+  const r = 5.5, c = 2 * Math.PI * r, f = total ? done / total : 0;
+  return svg(14, [["circle", { cx: 8, cy: 8, r, fill: "none", stroke: "var(--chipline)", "stroke-width": 2 }],
+    ["circle", { cx: 8, cy: 8, r, fill: "none", stroke: C("done"), "stroke-width": 2, "stroke-dasharray": `${c * f} ${c}`, transform: "rotate(-90 8 8)" }]]);
+}
+function diamond(pct) {
+  const col = pct >= 100 ? C("done") : pct > 0 ? C("doing") : "var(--muted)";
+  return svg(14, [["path", { d: "M8 1.8 14.2 8 8 14.2 1.8 8z", fill: pct >= 100 ? col : "none", stroke: col, "stroke-width": 1.4, "stroke-linejoin": "round" }]]);
+}
+
+const GROUPS = [["doing", "In progress"], ["ready", "Ready"], ["blocked", "Blocked"], ["open", "Open"], ["done", "Done"], ["cancelled", "Cancelled"]];
+const LANE_NAME = Object.fromEntries(GROUPS);
+// "open" here means open but neither ready nor blocked: a parent with open sub-tickets.
+function lane(t) {
+  if (t.status !== "open") return t.status;
+  return t.ready ? "ready" : t.blocked ? "blocked" : "open";
+}
+const nameOf = (id) => byId.has(id) ? byId.get(id).name : "#" + id;
+const bare = (t) => { const p = t.code ? t.code + " · " : null; return p && t.title.startsWith(p) ? t.title.slice(p.length) : t.title; };
+// Distinct colours for kinds, assigned in alphabetical order so they stay put between refreshes.
+const PALETTE = ["#d9693c", "#4a7fd6", "#3f9b63", "#c24f86", "#8a63d2", "#d1a12a", "#2c9fae", "#cf4a3f", "#7a8a3c", "#9a6b4f"];
+let kindIndex = new Map();
+function kindColor(k) { const i = kindIndex.get(k); return i === undefined ? "var(--muted)" : PALETTE[i % PALETTE.length]; }
+const mon = (ts) => ts ? new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+const when = (ts) => ts ? new Date(ts).toLocaleString() : "";
+function ago(ts) {
+  const s = Math.max(0, (Date.now() - Date.parse(ts)) / 1000);
+  if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago"; return mon(ts);
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    S = j; byId = new Map(S.tickets.map((t) => [t.id, t]));
+    kindIndex = new Map([...new Set(S.tickets.map((t) => t.kind).filter(Boolean))].sort().map((k, i) => [k, i]));
+    render();
+    $("dot").className = "dot"; $("updated").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (openId !== null && byId.get(openId)?.updated_at !== openStamp) openTicket(openId, true);
+  } catch (e) { $("dot").className = "dot off"; $("updated").textContent = "Not updating: " + e.message; }
+}
+
+function render() {
+  document.title = S.project + " · tk";
+  $("project").textContent = S.project;
+  $("banner").replaceChildren(...(S.problems ? [el("div", { class: "banner" }, `tickets.jsonl has ${S.problems}. Run tk check --fix.`)] : []));
+  $("new").hidden = !S.edit;
+  $("tab-tickets").className = "tab" + (tab === "tickets" ? " on" : "");
+  $("tab-activity").className = "tab" + (tab === "activity" ? " on" : "");
+  renderChips();
+  if (tab === "tickets") renderList(); else renderActivity();
+  renderSide();
+}
+
+function renderChips() {
+  const chips = [];
+  if (F.milestone) chips.push(["milestone", F.milestone === "—" ? "No milestone" : "Milestone " + F.milestone]);
+  if (F.kind) chips.push(["kind", "Kind " + F.kind]);
+  if (F.assignee) chips.push(["assignee", "For " + F.assignee]);
+  $("fchips").replaceChildren(...chips.map(([k, label]) => el("span", { class: "fchip" }, label,
+    el("button", { type: "button", "aria-label": "Remove filter", onclick: () => { F[k] = ""; render(); } }, "×"))));
+}
+
+function matches(t) {
+  if (F.milestone && (t.milestone || "—") !== F.milestone) return false;
+  if (F.kind && t.kind !== F.kind) return false;
+  if (F.assignee && who(t).toLowerCase() !== F.assignee.toLowerCase()) return false;
+  if (F.q) { const q = F.q.toLowerCase(); if (!(t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.num.includes(q))) return false; }
+  return true;
+}
+
+function chipsFor(t) {
+  const out = [], l = lane(t);
+  if (t.blocked_by.length && l !== "done" && l !== "cancelled") {
+    const names = t.blocked_by.map(nameOf);
+    out.push(el("span", { class: "chip", title: "Waiting for " + names.join(", ") }, glyph("blocked", 13),
+      names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")));
+  }
+  if (t.children.length) {
+    const kids = t.children.map((c) => byId.get(c)).filter(Boolean).filter((k) => k.status !== "cancelled");
+    const d = kids.filter((k) => k.status === "done").length;
+    out.push(el("span", { class: "chip", title: `${d} of ${kids.length} sub-tickets done` }, ring(d, kids.length), `${d}/${kids.length}`));
+  }
+  if (t.milestone && !F.milestone) out.push(el("span", { class: "chip", title: "Milestone" }, diamond(0), t.milestone));
+  if (t.kind) out.push(el("span", { class: "chip" }, el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind));
+  return out;
+}
+
+function row(t, depth, ctx) {
+  const pad = 34 + depth * 26;
+  return el("button", { class: "row" + (ctx ? " ctx" : ""), type: "button", style: `padding-left:${pad}px`,
+      title: ctx ? "Parent ticket, shown for context" : null, onclick: () => openTicket(t.id) },
+    depth ? el("span", { class: "elbow", style: `left:${pad - 17}px` }) : null,
+    el("span", { class: "rid" }, t.name), glyph(lane(t)), el("span", { class: "title" }, bare(t)),
+    el("span", { class: "chips" }, ctx ? [] : chipsFor(t)),
+    el("span", { class: "who" }, t.assignee && !ctx ? personAv(t.assignee) : null),
+    el("span", { class: "date", title: (t.closed_at ? "Closed " : "Updated ") + when(t.closed_at || t.updated_at) }, mon(t.closed_at || t.updated_at)));
+}
+
+// Rows for one status group, as a tree: a sub-ticket sits under its parent; a parent from
+// another group is shown dimmed above its sub-tickets for context.
+function groupRows(members) {
+  const inGroup = new Set(members.map((t) => t.id));
+  const out = [], seen = new Set();
+  const emit = (t, depth) => {
+    if (seen.has(t.id)) return; seen.add(t.id);
+    out.push(row(t, depth, false));
+    for (const c of t.children) if (inGroup.has(c)) emit(byId.get(c), depth + 1);
+  };
+  for (const t of members) {
+    if (seen.has(t.id)) continue;
+    const p = t.parent_id != null ? byId.get(t.parent_id) : null;
+    if (p && inGroup.has(p.id)) continue; // shown under its parent
+    if (p) {
+      out.push(row(p, 0, true));
+      for (const s of members) if (s.parent_id === p.id) emit(s, 1);
+    } else emit(t, 0);
+  }
+  for (const t of members) if (!seen.has(t.id)) emit(t, 0); // a parent cycle still shows
+  return out;
+}
+
+function renderList() {
+  const ts = S.tickets.filter(matches);
+  const groups = GROUPS.map(([key, label]) => {
+    const members = ts.filter((t) => lane(t) === key);
+    if (key === "done" || key === "cancelled") members.sort((a, b) => (b.closed_at || "").localeCompare(a.closed_at || ""));
+    else if (key === "doing") members.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    return [key, label, members];
+  }).filter(([, , m]) => m.length);
+  if (!groups.length) {
+    $("main").replaceChildren(el("div", { class: "empty" }, S.tickets.length ? "No tickets match the filters." : "No tickets yet. Run tk add \"<title>\", or ask the tk-planner agent for a plan."));
+    return;
+  }
+  $("main").replaceChildren(...groups.map(([key, label, members]) => el("section", { class: "group" + (collapsed.has(key) ? " closed" : "") },
+    el("button", { class: "ghead", type: "button", "aria-expanded": String(!collapsed.has(key)), onclick: () => {
+        collapsed.has(key) ? collapsed.delete(key) : collapsed.add(key);
+        localStorage.setItem("tk-collapsed", JSON.stringify([...collapsed])); renderList(); } },
+      el("span", { class: "chev" }, svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]])), glyph(key), el("span", { class: "gname" }, label), el("span", { class: "gcount" }, members.length)),
+    el("div", { class: "rows" }, groupRows(members)))));
+}
+
+function tally(ts) {
+  const c = { done: 0, doing: 0, ready: 0, blocked: 0, open: 0, cancelled: 0 };
+  for (const t of ts) c[lane(t)]++;
+  return c;
+}
+
+// Card title with a Clear button on the right while that card's filter is on.
+function cardHead(title, key) {
+  return el("div", { class: "chead" }, el("h3", {}, title),
+    F[key] ? el("button", { class: "clear", type: "button", "aria-label": `Clear ${title.toLowerCase()} filter`, onclick: () => { F[key] = ""; render(); } }, "Clear") : null);
+}
+
+function renderSide() {
+  const c = tally(S.tickets);
+  const scope = S.tickets.length - c.cancelled;
+  const pct = scope ? Math.round(100 * c.done / scope) : 0;
+  const seg = (k, n) => n ? el("span", { style: `width:${(100 * n / (scope || 1)).toFixed(2)}%;background:${C(k)}`, title: `${n} ${LANE_NAME[k].toLowerCase()}` }) : null;
+  const stat = (k, label, n) => el("div", { class: "stat" }, el("div", { class: "k" }, el("i", { style: `background:${k ? C(k) : "var(--muted)"}` }), label), el("div", { class: "v" }, n));
+
+  const ms = new Map();
+  for (const t of S.tickets) { const m = t.milestone || "—"; if (!ms.has(m)) ms.set(m, []); ms.get(m).push(t); }
+  const msNames = [...ms.keys()].filter((m) => m !== "—").sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (ms.has("—")) msNames.push("—");
+
+  const kinds = new Map();
+  for (const t of S.tickets) if (t.kind) kinds.set(t.kind, (kinds.get(t.kind) || 0) + 1);
+  // Assignees: Claude plus each person, counting unfinished and ready tickets. Names match case-insensitively.
+  const people = new Map([["Claude", { open: 0, ready: 0 }]]);
+  for (const t of S.tickets) {
+    const key = [...people.keys()].find((k) => k.toLowerCase() === who(t).toLowerCase()) || who(t);
+    const c = people.get(key) || { open: 0, ready: 0 };
+    if (t.status === "open" || t.status === "doing") c.open++;
+    if (t.ready) c.ready++;
+    people.set(key, c);
+  }
+
+  $("side").replaceChildren(...[
+    el("div", { class: "card" }, el("h3", {}, "Progress"),
+      el("div", { class: "stats" }, stat("", "Scope", scope), stat("done", "Completed", c.done), stat("doing", "In progress", c.doing),
+        stat("ready", "Ready", c.ready), stat("blocked", "Blocked", c.blocked), c.open ? stat("open", "Open parents", c.open) : null),
+      el("div", { class: "pbar" }, seg("done", c.done), seg("doing", c.doing), seg("ready", c.ready), seg("blocked", c.blocked), seg("open", c.open)),
+      el("div", { class: "pnote" }, `${pct}% complete` + (c.cancelled ? ` · ${c.cancelled} cancelled` : ""))),
+    people.size > 1 ? el("div", { class: "card" }, cardHead("Assignees", "assignee"),
+      [...people.entries()].sort((a, b) => (a[0] === "Claude" ? -1 : b[0] === "Claude" ? 1 : b[1].open - a[1].open || a[0].localeCompare(b[0]))).map(([name, c]) =>
+        el("button", { class: "side-item" + (F.assignee.toLowerCase() === name.toLowerCase() ? " on" : ""), type: "button",
+            onclick: () => { F.assignee = F.assignee.toLowerCase() === name.toLowerCase() ? "" : name; tab = "tickets"; render(); } },
+          personAv(name, 18), el("span", { class: "nm" }, name), el("span", { class: "pc", title: `${c.ready} ready, ${c.open} not finished` }, c.ready ? `${c.ready} ready · ${c.open} open` : `${c.open} open`)))) : null,
+    msNames.length > 0 && !(msNames.length === 1 && msNames[0] === "—") ? el("div", { class: "card" }, cardHead("Milestones", "milestone"),
+      msNames.map((m) => {
+        const mc = tally(ms.get(m)), n = ms.get(m).length - mc.cancelled, p = n ? Math.round(100 * mc.done / n) : 0;
+        return el("button", { class: "side-item" + (F.milestone === m ? " on" : ""), type: "button", onclick: () => { F.milestone = F.milestone === m ? "" : m; tab = "tickets"; render(); } },
+          m === "—" ? glyph("open", 14) : diamond(p), el("span", { class: "nm" }, m === "—" ? "No milestone" : m), el("span", { class: "pc" }, `${p}% of ${n}`));
+      })) : null,
+    kinds.size ? el("div", { class: "card" }, cardHead("Kinds", "kind"),
+      [...kinds.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) =>
+        el("button", { class: "side-item" + (F.kind === k ? " on" : ""), type: "button", onclick: () => { F.kind = F.kind === k ? "" : k; tab = "tickets"; render(); } },
+          el("span", { class: "kd", style: `background:${kindColor(k)}` }), el("span", { class: "nm" }, k), el("span", { class: "pc" }, n)))) : null].filter(Boolean));
+}
+
+// Who does a ticket: a person's name, or Claude when nobody is named.
+const who = (t) => t.assignee || "Claude";
+function personAv(name, size = 20) {
+  const claude = name.toLowerCase() === "claude";
+  let h = 0; for (const ch of name.toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) % 997;
+  const initials = claude ? "C" : name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+  return el("span", { class: "av", title: claude ? "For Claude" : "For " + name,
+    style: `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.48)}px;background:${claude ? C("ready") : PALETTE[(h + 3) % PALETTE.length]}` }, initials);
+}
+
+function avatar(author) {
+  const agent = author === "agent";
+  return el("span", { class: "av", style: `background:${agent ? C("ready") : C("doing")}`, title: author }, agent ? "A" : "H");
+}
+
+function renderActivity() {
+  const items = [];
+  for (const a of S.activity) {
+    const t = byId.get(a.ticket);
+    if (t && !matches(t)) continue;
+    const last = items[items.length - 1];
+    if (a.type === "created" && last && last.type === "created" && Math.abs(Date.parse(last.at) - Date.parse(a.at)) < 600000) (last.group ||= [last.ticket]).push(a.ticket);
+    else items.push({ ...a });
+  }
+  if (!items.length) { $("main").replaceChildren(el("div", { class: "empty" }, "No activity yet.")); return; }
+  const dayOf = (ts) => {
+    const d = new Date(ts), today = new Date(), y = new Date(Date.now() - 86400000);
+    if (d.toDateString() === today.toDateString()) return "Today";
+    if (d.toDateString() === y.toDateString()) return "Yesterday";
+    return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+  };
+  const out = []; let day = null;
+  for (const a of items) {
+    const d = dayOf(a.at);
+    if (d !== day) { out.push(el("div", { class: "day" }, d)); day = d; }
+    const t = byId.get(a.ticket);
+    const tname = t ? `${t.name} ${bare(t)}` : "#" + a.ticket;
+    let av, line, txt = null;
+    if (a.group) {
+      av = el("span", { class: "av", style: "background:var(--muted)" }, "+");
+      line = [el("b", {}, `${a.group.length} tickets`), " created"];
+      txt = a.group.slice().reverse().map(nameOf).join(", ");
+    } else if (a.type === "note") {
+      av = avatar(a.author);
+      line = [el("b", {}, a.author === "agent" ? "Agent" : "Human"), " noted on ", el("b", {}, tname)];
+      txt = a.text;
+    } else if (a.type === "done" || a.type === "cancelled") {
+      av = el("span", { class: "av" }, glyph(a.type, 20));
+      line = [el("b", {}, tname), a.type === "done" ? " was completed" : " was cancelled"];
+    } else {
+      av = el("span", { class: "av" }, glyph(t ? lane(t) : "open", 20));
+      line = [el("b", {}, tname), " was created"];
+    }
+    out.push(el(a.group ? "div" : "button", { class: "act", type: a.group ? null : "button", onclick: a.group ? null : () => openTicket(a.ticket) },
+      av, el("div", { class: "main" }, el("div", { class: "line1" }, line), txt && el("div", { class: "txt" }, txt)),
+      el("span", { class: "when", title: when(a.at) }, ago(a.at))));
+  }
+  $("main").replaceChildren(el("div", { class: "feed" }, out));
+}
+
+// Ticket briefs: "Label: text" lines from tk template become a two-column layout.
+const LABELS = ["Job", "Actor", "Surfaces", "Must already exist", "Out of scope", "Done when", "Context budget", "UI requirements", "Source"];
+const LIST_LABELS = new Set(["Surfaces", "Must already exist", "Out of scope", "Context budget"]);
+const LABEL_RE = new RegExp(`(?:^|(?<=[.;]\\s+))(${LABELS.map((l) => l.replace(/ /g, "\\s+")).join("|")}):\\s*`, "gi");
+let showRaw = localStorage.getItem("tk-raw") === "1";
+
+function parseBrief(body) {
+  const parts = [];
+  let cur = null;
+  for (const line of body.replace(/\r/g, "").split("\n")) {
+    LABEL_RE.lastIndex = 0;
+    const hits = [...line.matchAll(LABEL_RE)];
+    if (!hits.length) {
+      if (cur) cur.text += "\n" + line; else if (line.trim()) parts.push(cur = { label: null, text: line });
+      continue;
+    }
+    const before = line.slice(0, hits[0].index).trim();
+    if (before) { if (cur) cur.text += "\n" + before; else parts.push({ label: null, text: before }); }
+    hits.forEach((h, i) => {
+      const end = i + 1 < hits.length ? hits[i + 1].index : line.length;
+      const label = LABELS.find((l) => l.toLowerCase() === h[1].replace(/\s+/g, " ").toLowerCase()) || h[1];
+      parts.push(cur = { label, text: line.slice(h.index + h[0].length, end).trim() });
+    });
+  }
+  return parts;
+}
+
+// Paths as code; ticket codes that exist as links to that ticket.
+const TOKEN_RE = /(\b[\w.-]+\/(?:[\w.§-]+\/)*[\w§-]+\.[A-Za-z]\w*\b|\b[\w.-]+\/(?:[\w.-]+\/)+|\b[\w-]+\.(?:md|rs|ts|tsx|js|jsx|json|ya?ml|toml|sh|py|swift|css|html)\b)|(#\d+|\b[A-Z]{1,4}\d+[a-z]?\b)/g;
+function fmt(text) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(TOKEN_RE)) {
+    if (m[2]) {
+      const t = S.tickets.find((x) => x.name === m[2] || x.num === m[2]);
+      if (!t) continue;
+      // "(A1)" becomes just the link: the chip already sets it apart.
+      const wrapped = text[m.index - 1] === "(" && text[m.index + m[0].length] === ")";
+      out.push(text.slice(last, wrapped ? m.index - 1 : m.index).replace(/\s+$/, wrapped ? " " : (s) => s),
+        el("button", { class: "tref", type: "button", title: bare(t), onclick: () => openTicket(t.id) }, m[2]));
+      last = m.index + m[0].length + (wrapped ? 1 : 0);
+      continue;
+    } else out.push(text.slice(last, m.index), el("code", {}, m[1]));
+    last = m.index + m[0].length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+function paras(text) {
+  return text.split(/\n\s*\n|\n(?=\s*[-*] )|\n/).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const b = x.match(/^[-*]\s+(.*)$/);
+    return b ? el("ul", {}, el("li", {}, fmt(b[1]))) : el("p", {}, fmt(x));
+  });
+}
+function briefView(body) {
+  if (!body || !body.trim()) return el("div", { class: "brief plain" }, el("p", { style: "color:var(--muted)" }, "No brief."));
+  const head = el("div", { class: "bhead" }, el("h4", {}, "Brief"),
+    el("button", { class: "rawbtn", type: "button", onclick: () => { showRaw = !showRaw; localStorage.setItem("tk-raw", showRaw ? "1" : "0"); openTicket(openId, true, true); } }, showRaw ? "Formatted" : "Raw text"));
+  if (showRaw) return [head, el("pre", { class: "body" }, body)];
+  const parts = parseBrief(body);
+  if (!parts.some((p) => p.label)) return [head, el("div", { class: "brief plain" }, paras(body))];
+  return [head, el("dl", { class: "brief" }, parts.map((p) => {
+    const items = LIST_LABELS.has(p.label) && p.text.includes(";") ? p.text.split(";").map((x) => x.trim().replace(/\.$/, "")).filter(Boolean) : null;
+    return [el("dt", {}, p.label || "Notes"), el("dd", {}, items ? el("ul", {}, items.map((i) => el("li", {}, fmt(i)))) : paras(p.text))];
+  }))];
+}
+
+function prop(k, ...v) { return [el("div", { class: "pk" }, k), el("div", { class: "pv" }, v)]; }
+
+async function openTicket(id, quiet, force) {
+  if (quiet && (formOpen || panelBusy())) return;
+  if (!quiet && !force) { const u = unsaved(); if (u) { $(u[0]).textContent = u[1]; return; } }
+  formOpen = false; formDirty = false;
+  openId = id;
+  const name = byId.get(id)?.name;
+  if (name && decodeURIComponent(location.hash.slice(1)) !== name) history.replaceState(null, "", "#" + encodeURIComponent(name));
+  let t;
+  try {
+    const r = await fetch("/api/ticket/" + id, { cache: "no-store" });
+    t = await r.json();
+    if (!r.ok) throw new Error(t.error || r.statusText);
+  } catch (e) {
+    if (!quiet) { $("peek").replaceChildren(el("div", { class: "hd" }, el("button", { class: "x", type: "button", onclick: closePeek }, "×")), el("p", { class: "banner" }, e.message)); document.body.classList.add("open"); }
+    return;
+  }
+  openStamp = t.updated_at;
+  const l = lane(byId.get(id) || t);
+  const rel = (title, ids) => {
+    ids = (ids || []).filter((i) => byId.has(i));
+    return ids.length ? [el("h4", {}, title), ids.map((i) => row(byId.get(i), 0, false))] : null;
+  };
+  const p = $("peek"), scroll = p.scrollTop;
+  p.replaceChildren(...[
+    el("div", { class: "hd" }, el("span", {}, S.project), el("span", {}, "›"), el("span", {}, t.name),
+      el("span", { style: "margin-left:auto" }),
+      S.edit ? el("button", { class: "subbtn", type: "button", onclick: () => openForm({}, t) }, "Edit") : null,
+      S.edit ? el("button", { class: "subbtn", type: "button", onclick: () => openForm({ parent: t.id, milestone: t.milestone, kind: t.kind, project: t.project, assignee: t.assignee }) }, "New sub-ticket") : null,
+      el("button", { class: "x", type: "button", "aria-label": "Close", style: "margin-left:0", onclick: closePeek }, "×")),
+    el("h2", { id: "p-title" }, bare(t)),
+    el("div", { class: "props" },
+      S.edit ? [el("div", { class: "pk" }, "Status"), el("div", { class: "pv rel" }, statusControl(t, l))]
+        : prop("Status", glyph(l), LANE_NAME[l] + (l === "blocked" ? `, waiting for ${t.blocked_by.map(nameOf).join(", ")}` : "")),
+      t.milestone ? prop("Milestone", diamond(0), t.milestone) : null,
+      prop("Assignee", personAv(who(t), 18), who(t), t.assignee ? el("span", { style: "color:var(--muted)" }, "· agents skip this ticket") : null),
+      t.kind ? prop("Kind", el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind) : null,
+      t.project ? prop("Project", t.project) : null,
+      t.parent_id != null ? prop("Parent", nameOf(t.parent_id)) : null,
+      prop("Created", el("span", { title: when(t.created_at) }, ago(t.created_at))),
+      prop("Updated", el("span", { title: when(t.updated_at) }, ago(t.updated_at))),
+      t.closed_at ? prop("Closed", el("span", { title: when(t.closed_at) }, ago(t.closed_at))) : null),
+    el("div", { class: "perr", id: "p-err", role: "alert" }),
+    S.edit ? cancelBox(t) : null,
+    briefView(t.body),
+    rel("Blocked by", t.blockers), rel("Blocks", t.blocks), rel("Sub-tickets", t.children), rel("Related", t.related),
+    t.notes.length || S.edit ? [el("h4", {}, t.notes.length ? `Notes · ${t.notes.length}` : "Notes"), S.edit ? composer(t) : null, t.notes.slice().reverse().map((n) =>
+      el("div", { class: "dnote" }, avatar(n.author),
+        el("div", {}, el("div", { class: "nh", title: when(n.created_at) }, `${n.author} · ${ago(n.created_at)}`), el("pre", {}, n.body))))] : null,
+    el("div", { class: "hint" }, S.edit ? "To remove a ticket, cancel it: it stays in the history, and git merges keep it closed." : `Read-only. Change it from the terminal, for example tk edit ${t.name}.`)].flat(Infinity).filter(Boolean));
+  if (quiet) p.scrollTop = scroll;
+  if (!document.body.classList.contains("open")) { document.body.classList.add("open"); p.querySelector(".x").focus(); }
+}
+function statusControl(t, l) {
+  const menu = el("div", { class: "menu", role: "menu", hidden: true, "aria-label": "Set status" });
+  const btn = el("button", { class: "stbtn", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
+      onclick: () => (menu.hidden ? openMenu() : closeMenu()) },
+    glyph(l), LANE_NAME[l], l === "blocked" ? el("span", { class: "wait" }, `· waiting for ${t.blocked_by.map(nameOf).join(", ")}`) : null,
+    svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "var(--muted)", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]]));
+  const items = STATUS_OPTS.map(([st, label]) => el("button", { class: "mi", type: "button", role: "menuitemradio", "aria-checked": String(t.status === st),
+      onclick: () => { closeMenu(); choose(st); } },
+    glyph(st), label,
+    st === "doing" && t.status !== "doing" && t.blocked_by.length ? el("span", { class: "sub" }, "blocked") : null,
+    t.status === st ? el("span", { class: "tick" }, "✓") : null));
+  menu.append(...items);
+  menu.addEventListener("keydown", (e) => {
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    if (e.key === "Escape") { e.stopPropagation(); closeMenu(); btn.focus(); }
+  });
+  function openMenu() { menu.hidden = false; btn.setAttribute("aria-expanded", "true"); (items.find((b) => b.getAttribute("aria-checked") === "true") || items[0]).focus(); }
+  function closeMenu() { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+  function choose(st) {
+    $("p-err").textContent = "";
+    if (st === t.status) return;
+    if (st === "cancelled") { $("cbox").hidden = false; $("cancel-note").focus(); return; }
+    setStatus(t.id, st);
+  }
+  return [btn, menu];
+}
+
+// Cancelling asks for an optional reason, kept as a note.
+function cancelBox(t) {
+  const note = el("textarea", { id: "cancel-note", rows: 2, placeholder: "For example: Old MacDonald sold the sheep." });
+  const go = async () => { const n = note.value.trim(); note.value = ""; $("cbox").hidden = true; await setStatus(t.id, "cancelled", n || null); };
+  note.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); }
+    if (e.key === "Escape") { e.stopPropagation(); if (!note.value.trim()) $("cbox").hidden = true; }
+  });
+  return el("div", { class: "cbox", id: "cbox", hidden: true },
+    el("label", { for: "cancel-note" }, "Why cancel it? ", el("span", { class: "opt" }, "(optional, saved as a note)")), note,
+    el("div", { class: "crow" }, el("span", { class: "bad", id: "cbox-err", role: "alert" }),
+      el("button", { class: "btn", type: "button", onclick: () => { note.value = ""; $("cbox").hidden = true; } }, "Keep it"),
+      el("button", { class: "btn danger", type: "button", onclick: go }, "Cancel ticket")));
+}
+
+function composer(t) {
+  const text = el("textarea", { id: "note-text", rows: 2, placeholder: "Add a note…", "aria-label": "Note" });
+  const add = el("button", { class: "btn primary", type: "button", disabled: true }, "Add note");
+  const msg = el("span", { class: "bad", id: "note-err", role: "alert" });
+  const send = async () => {
+    const body = text.value.trim();
+    if (!body) return;
+    add.disabled = true; msg.textContent = "";
+    try {
+      await api(`/api/ticket/${t.id}/note`, { body });
+      text.value = "";
+      await load();
+      await openTicket(t.id, false, true);
+    } catch (e) { msg.textContent = e.message; add.disabled = false; }
+  };
+  text.addEventListener("input", () => { add.disabled = !text.value.trim(); msg.textContent = ""; });
+  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
+  add.addEventListener("click", send);
+  return el("div", { class: "composer" }, text, el("div", { class: "crow" }, msg, add));
+}
+
+function closePeek() {
+  const u = unsaved();
+  if (u) { $(u[0]).textContent = u[1]; return; }
+  formOpen = false; formDirty = false;
+  openId = null; openStamp = null; document.body.classList.remove("open");
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+}
+
+// The ticket form. preset: { parent, milestone, kind, project } from "New sub-ticket";
+// ed: the full ticket (from /api/ticket) when changing one.
+function openForm(preset = {}, ed = null) {
+  if (!S?.edit) return;
+  openId = null; openStamp = null; formOpen = true; formDirty = false;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  const uniq = (key) => [...new Set(S.tickets.map((t) => t[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const list = (id, vals) => el("datalist", { id }, vals.map((v) => el("option", { value: v })));
+  const byName = S.tickets.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const label = (t) => `${t.name}  ${bare(t)}`;
+  const blockers = ed ? [...(ed.blockers || [])] : [];
+  const field = (lab, opt, ...kids) => el("div", { class: "field" }, el("label", {}, lab, opt ? el("span", { class: "opt" }, " (optional)") : null), kids);
+  const inp = (id, attrs) => { const i = el("input", { id, autocomplete: "off", ...attrs }); return i; };
+
+  const title = inp("f-title", { class: "title", placeholder: "What should be done?", required: true, value: ed ? ed.title : "" });
+  const code = inp("f-code", { placeholder: "e.g. B4", spellcheck: "false", value: ed?.code || "" });
+  const codeMsg = el("div", { class: "bad", role: "status" });
+  code.addEventListener("input", () => {
+    const v = code.value.trim();
+    const used = v && S.tickets.find((t) => t.code && t.code.toLowerCase() === v.toLowerCase() && t.id !== ed?.id);
+    codeMsg.textContent = used ? `${used.name} already uses this code.` : /^\d+$|^#|\s/.test(v) ? "A code cannot be a number, start with # or contain spaces." : "";
+  });
+  const parent = el("select", { id: "f-parent" }, el("option", { value: "" }, "None"),
+    byName.filter((t) => t.status !== "cancelled" && t.id !== ed?.id).map((t) => el("option", { value: String(t.id), selected: (ed ? ed.parent_id : preset.parent) === t.id }, label(t))));
+  const from = ed || preset;
+  const milestone = inp("f-milestone", { list: "dl-ms", value: from.milestone || "" });
+  const kind = inp("f-kind", { list: "dl-kind", value: from.kind || "" });
+  const assignee = inp("f-assignee", { list: "dl-people", value: from.assignee || "Claude", spellcheck: "false" });
+  const peopleNames = ["Claude", ...new Set(S.tickets.map((t) => t.assignee).filter(Boolean))];
+  const project = inp("f-project", { list: "dl-proj", value: from.project || "" });
+  const picked = el("div", { class: "picked" });
+  const pick = el("select", { id: "f-block", "aria-label": "Add a ticket this one waits for" });
+  const fillPick = () => pick.replaceChildren(el("option", { value: "" }, blockers.length ? "Add another…" : "Choose a ticket…"),
+    ...byName.filter((t) => t.status !== "cancelled" && t.status !== "done" && !blockers.includes(t.id) && t.id !== ed?.id).map((t) => el("option", { value: String(t.id) }, label(t))));
+  const drawPicked = () => { picked.replaceChildren(...blockers.map((id) => el("span", { class: "chip" }, glyph(lane(byId.get(id)), 13), nameOf(id),
+    el("button", { type: "button", "aria-label": `Remove ${nameOf(id)}`, onclick: () => { blockers.splice(blockers.indexOf(id), 1); drawPicked(); fillPick(); } }, "×")))); };
+  pick.addEventListener("change", () => { if (pick.value) { blockers.push(Number(pick.value)); formDirty = true; drawPicked(); fillPick(); pick.focus(); } });
+  fillPick(); drawPicked();
+  const body = el("textarea", { id: "f-body", spellcheck: "true" });
+  body.value = ed ? ed.body || "" : S.brief_template || "";
+  const err = el("div", { class: "ferr", id: "ferr", role: "alert" });
+  const verb = ed ? "Save changes" : "Create ticket";
+  const submit = el("button", { class: "btn primary", type: "submit" }, verb);
+  const discard = el("button", { class: "btn", type: "button", onclick: () => { formDirty = false; if (ed) openTicket(ed.id, false, true); else closePeek(); } }, "Discard");
+
+  const form = el("form", { class: "form", novalidate: true },
+    el("div", { class: "full field" }, el("label", { for: "f-title" }, "Title"), title),
+    el("div", { class: "field" }, el("label", { for: "f-code" }, "Code", el("span", { class: "opt" }, " (optional)")), code, codeMsg),
+    el("div", { class: "field" }, el("label", { for: "f-assignee" }, "Assignee"), assignee, list("dl-people", peopleNames),
+      el("div", { class: "help" }, "Claude, or type a person's name. Agents skip people's tickets.")),
+    el("div", { class: "field" }, el("label", { for: "f-parent" }, "Parent", el("span", { class: "opt" }, " (optional)")), parent),
+    el("div", { class: "field" }, el("label", { for: "f-milestone" }, "Milestone", el("span", { class: "opt" }, " (optional)")), milestone, list("dl-ms", uniq("milestone"))),
+    el("div", { class: "field" }, el("label", { for: "f-kind" }, "Kind", el("span", { class: "opt" }, " (optional)")), kind, list("dl-kind", uniq("kind"))),
+    el("div", { class: "full field" }, el("label", { for: "f-block" }, "Blocked by", el("span", { class: "opt" }, " (optional)")), picked, pick,
+      el("div", { class: "help" }, "Tickets that must be done before this one can start.")),
+    uniq("project").length ? el("div", { class: "field" }, el("label", { for: "f-project" }, "Project", el("span", { class: "opt" }, " (optional)")), project, list("dl-proj", uniq("project"))) : null,
+    el("div", { class: "full field" }, el("label", { for: "f-body" }, "Brief"), body,
+      el("div", { class: "help" }, "Replace each line's prompt. Done when and Context budget tell an agent when it has finished and what to read.")),
+    err,
+    el("div", { class: "actions" }, submit, discard, el("span", { class: "kbd" }, (navigator.platform.includes("Mac") ? "⌘ Enter to " : "Ctrl Enter to ") + (ed ? "save" : "create"))));
+  form.addEventListener("input", () => { formDirty = true; });
+  form.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); } });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    if (!title.value.trim()) { err.textContent = "Give the ticket a title."; title.focus(); return; }
+    if (codeMsg.textContent) { err.textContent = codeMsg.textContent; code.focus(); return; }
+    if (!ed && S.brief_template && body.value.trim() === S.brief_template.trim()) {
+      err.textContent = "The brief is still the template. Fill in its lines, or clear it to create the ticket without a brief."; body.focus(); return;
+    }
+    submit.disabled = true; submit.textContent = ed ? "Saving…" : "Creating…";
+    const payload = { title: title.value, code: code.value, parent: parent.value, milestone: milestone.value, kind: kind.value, assignee: assignee.value,
+      project: project.value, blocked_by: blockers.map(String), body: body.value };
+    try {
+      const j = await api(ed ? `/api/ticket/${ed.id}/edit` : "/api/tickets", payload);
+      formOpen = false; formDirty = false;
+      await load();
+      await openTicket(j.id, false, true);
+      toast(ed ? (j.changed ? `Saved ${j.name}` : "Nothing changed") : `Created ${j.name}`, j.warning ? "Note: " + j.warning : null);
+    } catch (ex) {
+      err.textContent = ex.message;
+    } finally { submit.disabled = false; submit.textContent = verb; }
+  });
+
+  $("peek").replaceChildren(
+    el("div", { class: "hd" }, el("span", {}, S.project), el("span", {}, "›"), el("span", {}, ed ? `Edit ${ed.name}` : preset.parent ? `New sub-ticket of ${nameOf(preset.parent)}` : "New ticket"),
+      el("button", { class: "x", type: "button", "aria-label": "Close", onclick: closePeek }, "×")),
+    el("h2", { id: "p-title", class: "sr" }, ed ? `Edit ${ed.name}` : "New ticket"),
+    form);
+  $("peek").scrollTop = 0;
+  document.body.classList.add("open");
+  title.focus();
+}
+
+let toastTimer = null;
+// A short message bottom left; action: { label, fn } adds a button such as Undo.
+function toast(msg, sub, action, bad) {
+  document.querySelector(".toast")?.remove();
+  const t = el("div", { class: "toast" + (bad ? " bad" : ""), role: bad ? "alert" : "status" },
+    el("div", {}, msg, sub && el("div", { class: "tw" }, sub)),
+    action && el("button", { class: "tb", type: "button", onclick: () => { t.remove(); action.fn(); } }, action.label));
+  document.body.append(t);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), action || sub ? 9000 : 4000);
+}
+
+// Every change goes through here: JSON, with this page's token.
+async function api(path, payload) {
+  let r;
+  try {
+    r = await fetch(path, { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", "X-TK-Token": TOKEN }, body: JSON.stringify(payload) });
+  } catch { throw new Error("Could not reach tk serve. Check it is still running, then try again."); }
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+const STATUS_OPTS = [["open", "Open"], ["doing", "In progress"], ["done", "Done"], ["cancelled", "Cancelled"]];
+const VERB = { open: "reopened", doing: "started", done: "marked done", cancelled: "cancelled" };
+async function setStatus(id, status, note) {
+  try {
+    const j = await api(`/api/ticket/${id}/status`, { status, note });
+    await load();
+    await openTicket(id, false, true);
+    const verb = status === "open" && j.before === "doing" ? "moved back to open" : VERB[status];
+    toast(`${j.name} ${verb}`, j.warning, j.before !== status ? { label: "Undo", fn: () => setStatus(id, j.before) } : null);
+  } catch (e) {
+    if (openId === id && $("p-err")) $("p-err").textContent = e.message; else toast(e.message, null, null, true);
+  }
+}
+
+// What would be lost by closing the panel now, as [error element id, message], or null.
+function unsaved() {
+  if (formOpen && formDirty) return ["ferr", "These changes are not saved. Save them, or press Discard."];
+  if (!formOpen && $("note-text")?.value.trim()) return ["note-err", "This note is not added yet. Add it, or clear the text."];
+  if (!formOpen && $("cbox") && !$("cbox").hidden && $("cancel-note")?.value.trim()) return ["cbox-err", "Cancel the ticket, or press Keep it."];
+  return null;
+}
+// True while the person is using the panel, so the 5-second refresh leaves it alone.
+function panelBusy() {
+  const menu = document.querySelector(".peek .menu");
+  return !!(unsaved() || (menu && !menu.hidden) || ($("cbox") && !$("cbox").hidden));
+}
+
+$("scrim").addEventListener("click", closePeek);
+// Clicking anywhere else closes the status menu.
+document.addEventListener("pointerdown", (e) => {
+  const menu = document.querySelector(".peek .menu"), btn = document.querySelector(".peek .stbtn");
+  if (menu && !menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+});
+document.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
+  if (e.key === "Escape") closePeek();
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+  if ((e.key === "c" || e.key === "C") && S?.edit && !formOpen) { e.preventDefault(); openForm(); }
+});
+$("new").addEventListener("click", () => openForm());
+$("q").addEventListener("input", (e) => { F.q = e.target.value.trim(); render(); });
+function setTab(t) { tab = t; history.replaceState(null, "", (t === "activity" ? "?view=activity" : location.pathname) + location.hash); render(); }
+$("tab-tickets").addEventListener("click", () => setTab("tickets"));
+$("tab-activity").addEventListener("click", () => setTab("activity"));
+
+// Open the ticket named in the address, as in /#A1 or /#12.
+async function start() {
+  if (new URLSearchParams(location.search).get("view") === "activity") tab = "activity";
+  await load();
+  const want = decodeURIComponent(location.hash.slice(1));
+  if (want === "new" && S?.edit) { openForm(); return; }
+  if (want && S) {
+    const t = S.tickets.find((x) => x.name === want || x.code === want || String(x.id) === want.replace(/^#/, ""));
+    if (t) openTicket(t.id);
+  }
+}
+start();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

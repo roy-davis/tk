@@ -345,7 +345,7 @@ fn list_filters_all_and_cap() {
     e.ok(&["done", "1"]);
     let l = e.ok(&["list"]);
     assert_eq!(l.lines().count(), 21);
-    assert!(l.ends_with("… 4 more. Narrow with --project, --milestone or --kind, or pass --limit 0.\n"), "{l}");
+    assert!(l.ends_with("… 4 more. Narrow with --project, --milestone, --kind or --assignee, or pass --limit 0.\n"), "{l}");
     assert_eq!(e.ok(&["list", "--limit", "0"]).lines().count(), 24);
     assert_eq!(e.ok(&["list", "--all", "--limit", "0"]).lines().count(), 25);
     assert_eq!(e.ok(&["list", "--milestone", "M2"]).lines().count(), 12);
@@ -641,4 +641,320 @@ fn every_command_is_fast_with_2000_tickets() {
         let ms = t.elapsed().as_millis();
         assert!(ms < budget, "tk {args:?} took {ms} ms");
     }
+}
+
+fn http(port: u16, method: &str, path: &str, host: &str) -> (u16, String) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default();
+    (status, body)
+}
+
+struct Server(std::process::Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn serve_shows_live_progress_read_only() {
+    use std::io::BufRead;
+    let e = Env::new();
+    e.chain();
+    e.ok(&["note", "B1", "Brief needs a context budget"]);
+    let mut c = e.cmd(&["serve", "--port", "0", "--read-only"]);
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut server = Server(c.spawn().unwrap());
+    let mut line = String::new();
+    std::io::BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.contains("(read-only)"), "{line}");
+    let port: u16 = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+    let host = format!("127.0.0.1:{port}");
+
+    let (code, page) = http(port, "GET", "/", &host);
+    assert_eq!(code, 200);
+    assert!(page.contains("<title>tk</title>"));
+
+    let state = |e: &Env| -> serde_json::Value {
+        let _ = e;
+        let (code, body) = http(port, "GET", "/api/state", &host);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let s = state(&e);
+    assert_eq!(s["counts"]["total"], 6);
+    assert_eq!(s["counts"]["ready"], 1);
+    assert_eq!(s["counts"]["blocked"], 5);
+    let b1 = s["tickets"].as_array().unwrap().iter().find(|t| t["code"] == "B1").unwrap();
+    assert_eq!(b1["blocked_by"], serde_json::json!([1]));
+    assert_eq!(b1["notes"], 1);
+    assert!(b1.get("body").is_none(), "state stays small: no bodies");
+    assert_eq!(s["activity"][0]["type"], "note");
+
+    // Changes made with the CLI show up on the next request.
+    e.ok(&["done", "A1"]);
+    let s = state(&e);
+    assert_eq!(s["counts"]["done"], 1);
+    assert_eq!(s["counts"]["ready"], 1);
+    assert_eq!(s["activity"][0]["type"], "done");
+
+    let (code, body) = http(port, "GET", "/api/ticket/B1", &host);
+    assert_eq!(code, 200);
+    let t: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(t["notes"][0]["body"], "Brief needs a context budget");
+    assert_eq!(t["blocks"], serde_json::json!([3, 4, 5, 6]));
+    assert_eq!(http(port, "GET", "/api/ticket/Z9", &host).0, 404);
+
+    // Read-only, and only for pages served from this address.
+    assert_eq!(http(port, "POST", "/api/state", &host).0, 405);
+    assert_eq!(http(port, "GET", "/api/state", "evil.example").0, 403);
+    assert_eq!(http(port, "GET", "/api/state", &format!("localhost:{port}")).0, 200);
+    assert_eq!(http(port, "GET", "/nope", &host).0, 404);
+}
+
+#[test]
+fn serve_outside_a_project_names_the_fix() {
+    let e = Env::new();
+    let outside = std::env::temp_dir().join(format!("tk-serve-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    let o = e.run_in(&outside, &["serve", "--port", "0"], None, &[]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("tk init"));
+}
+
+fn post(port: u16, headers: &[(&str, &str)], body: &str) -> (u16, serde_json::Value) {
+    post_to(port, "/api/tickets", headers, body)
+}
+
+fn post_to(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, serde_json::Value) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut req = format!("POST {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    write!(s, "{req}\r\n{body}").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default();
+    (status, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
+}
+
+fn start_server(e: &Env, extra: &[&str]) -> (Server, u16, String) {
+    use std::io::BufRead;
+    let mut args = vec!["serve", "--port", "0"];
+    args.extend_from_slice(extra);
+    let mut c = e.cmd(&args);
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut server = Server(c.spawn().unwrap());
+    let mut line = String::new();
+    std::io::BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+    (server, port, line)
+}
+
+#[test]
+fn serve_edit_adds_tickets_from_its_own_page_only() {
+    let e = Env::new();
+    e.chain();
+    let (_server, port, line) = start_server(&e, &[]);
+    assert!(line.contains("editing allowed"), "{line}");
+    let host = format!("127.0.0.1:{port}");
+    let origin = format!("http://{host}");
+
+    let (_, page) = http(port, "GET", "/", &host);
+    let token = page.split("name=\"tk-token\" content=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    assert_eq!(token.len(), 32);
+    let (_, st) = http(port, "GET", "/api/state", &host);
+    let st: serde_json::Value = serde_json::from_str(&st).unwrap();
+    assert_eq!(st["edit"], true);
+    assert!(st["brief_template"].as_str().unwrap().contains("Done when"));
+
+    let good = [("Host", host.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json"), ("X-TK-Token", token.as_str())];
+    let body = r##"{"title":"Hen house lighting","code":"C3","parent":"","milestone":"M3","kind":"slice","blocked_by":["B1","#1"],"body":"Job: light the hen house.\r\nDone when: lights on a timer."}"##;
+    let (code, v) = post(port, &good, body);
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["name"], "C3");
+    assert!(v["warning"].as_str().unwrap().contains("Context budget"));
+    let shown = e.ok(&["show", "C3"]);
+    assert!(shown.contains("Hen house lighting"), "{shown}");
+    assert!(shown.contains("Done when: lights on a timer."), "{shown}");
+    assert!(!shown.contains('\r'));
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["show", "C3", "--json"])).unwrap();
+    assert_eq!(j["blocked_by"].as_array().unwrap().len(), 2, "{j}");
+    assert_eq!(j["milestone"], "M3");
+
+    // The same checks as tk add.
+    let (code, v) = post(port, &good, r#"{"title":"Again","code":"c3"}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("already used"), "{v}");
+    let (code, v) = post(port, &good, r#"{"title":"Lost","blocked_by":["Z9"]}"#);
+    assert_eq!(code, 400, "{v}");
+    let (code, _) = post(port, &good, r#"{"title":"  "}"#);
+    assert_eq!(code, 400);
+    let (code, _) = post(port, &good, "not json");
+    assert_eq!(code, 400);
+
+    // Requests another site could send are refused.
+    let refused = |h: &[(&str, &str)], want: u16| {
+        let (code, v) = post(port, h, r#"{"title":"Sneaky"}"#);
+        assert_eq!(code, want, "{h:?} {v}");
+    };
+    refused(&[("Host", &host), ("Origin", "http://evil.example"), ("Content-Type", "application/json"), ("X-TK-Token", &token)], 403);
+    refused(&[("Host", &host), ("Content-Type", "application/json"), ("X-TK-Token", &token)], 403);
+    refused(&[("Host", &host), ("Origin", &origin), ("Content-Type", "application/json")], 403);
+    refused(&[("Host", &host), ("Origin", &origin), ("Content-Type", "application/json"), ("X-TK-Token", "0123456789abcdef0123456789abcdef")], 403);
+    refused(&[("Host", &host), ("Origin", &origin), ("Content-Type", "text/plain"), ("X-TK-Token", &token)], 415);
+    refused(&[("Host", "evil.example"), ("Origin", &origin), ("Content-Type", "application/json"), ("X-TK-Token", &token)], 403);
+    assert!(!e.ok(&["list", "--all", "--limit", "0"]).contains("Sneaky"));
+}
+
+#[test]
+fn serve_read_only_refuses_writes() {
+    let e = Env::new();
+    e.chain();
+    let (_server, port, _) = start_server(&e, &["--read-only"]);
+    let host = format!("127.0.0.1:{port}");
+    let origin = format!("http://{host}");
+    let (_, page) = http(port, "GET", "/", &host);
+    assert!(page.contains("name=\"tk-token\" content=\"\""));
+    let (code, v) = post(port, &[("Host", &host), ("Origin", &origin), ("Content-Type", "application/json"), ("X-TK-Token", "")], r#"{"title":"Nope"}"#);
+    assert_eq!(code, 405);
+    assert!(v["error"].as_str().unwrap().contains("--read-only"));
+}
+
+#[test]
+fn serve_changes_status_notes_and_fields_like_the_cli() {
+    let e = Env::new();
+    e.chain();
+    let (_server, port, _) = start_server(&e, &[]);
+    let host = format!("127.0.0.1:{port}");
+    let origin = format!("http://{host}");
+    let (_, page) = http(port, "GET", "/", &host);
+    let token = page.split("name=\"tk-token\" content=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let h = [("Host", host.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json"), ("X-TK-Token", token.as_str())];
+    let json = |code: &str| -> serde_json::Value { serde_json::from_str(&e.ok(&["show", code, "--json"])).unwrap() };
+
+    // Starting a blocked ticket is refused, as tk start does.
+    let (code, v) = post_to(port, "/api/ticket/B1/status", &h, r#"{"status":"doing"}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("A1"), "{v}");
+    let (code, v) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"doing"}"#);
+    assert_eq!((code, v["before"].as_str()), (201, Some("open")), "{v}");
+    let (code, _) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"done"}"#);
+    assert_eq!(code, 201);
+    assert_eq!(json("A1")["status"], "done");
+    assert!(json("A1")["closed_at"].is_string());
+    assert!(e.ok(&["ready"]).contains("B1"));
+    // Undo: back to the status it had.
+    let (code, _) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"doing"}"#);
+    assert_eq!(code, 201);
+    assert!(json("A1")["closed_at"].is_null());
+    let (code, _) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"paused"}"#);
+    assert_eq!(code, 400);
+
+    // Cancelling with a reason keeps it as a human note, whatever TK_AUTHOR the server has.
+    let (code, _) = post_to(port, "/api/ticket/B5/status", &h, r#"{"status":"cancelled","note":"Old MacDonald sold the sheep."}"#);
+    assert_eq!(code, 201);
+    let b5 = json("B5");
+    assert_eq!(b5["status"], "cancelled");
+    assert_eq!(b5["notes"][0]["author"], "human");
+    assert_eq!(b5["notes"][0]["body"], "Old MacDonald sold the sheep.");
+
+    let (code, _) = post_to(port, "/api/ticket/B2/note", &h, r#"{"body":"Hay is low.\r\nOrder more."}"#);
+    assert_eq!(code, 201);
+    assert_eq!(json("B2")["notes"][0]["body"], "Hay is low.\nOrder more.");
+    let (code, _) = post_to(port, "/api/ticket/B2/note", &h, r#"{"body":"   "}"#);
+    assert_eq!(code, 400);
+
+    // Edit: fields, clearing, and the full set of blockers.
+    let (code, v) = post_to(port, "/api/ticket/B3/edit", &h,
+        r#"{"title":"Weekly hay report","code":"B3","kind":"","milestone":"M2","parent":"A1","blocked_by":["A1"],"body":"Done when: report shows.\nContext budget: docs/hay.md."}"#);
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["changed"], true);
+    assert!(v["warning"].is_null());
+    let b3 = json("B3");
+    assert_eq!(b3["title"], "Weekly hay report");
+    assert_eq!(b3["milestone"], "M2");
+    assert!(b3["kind"].is_null());
+    let blockers = e.ok(&["show", "B3"]);
+    assert!(!blockers.contains("B1"), "{blockers}");
+    let (_, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"title":"Weekly hay report"}"#);
+    assert_eq!(v["changed"], false);
+    // Refusals match the CLI: a taken code, a cycle, a parent loop.
+    let (code, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"code":"b1"}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("already used"), "{v}");
+    let (code, v) = post_to(port, "/api/ticket/A1/edit", &h, r#"{"blocked_by":["B3"]}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("cycle"), "{v}");
+    let (code, _) = post_to(port, "/api/ticket/A1/edit", &h, r#"{"parent":"B3"}"#);
+    assert_eq!(code, 400);
+    let (code, _) = post_to(port, "/api/ticket/Z9/edit", &h, r#"{"title":"x"}"#);
+    assert_eq!(code, 400);
+
+    // Writes to a ticket need the same three checks.
+    let (code, _) = post_to(port, "/api/ticket/B2/note", &[("Host", &host), ("Origin", "http://evil.example"), ("Content-Type", "application/json"), ("X-TK-Token", &token)], r#"{"body":"x"}"#);
+    assert_eq!(code, 403);
+    let (code, _) = post_to(port, "/api/ticket/B2/status", &[("Host", &host), ("Origin", &origin), ("Content-Type", "application/json")], r#"{"status":"done"}"#);
+    assert_eq!(code, 403);
+    assert_eq!(json("B2")["status"], "open");
+    e.ok(&["check"]);
+}
+
+#[test]
+fn tickets_for_people_are_left_out_of_agent_work() {
+    let e = Env::new();
+    e.chain();
+    // Sam draws the icons; B1 needs them.
+    let o = e.ok(&["add", "Barn icons", "--code", "C4", "--assignee", "Sam", "--body", "Done when: icons in assets/.\nContext budget: none."]);
+    assert!(o.contains("[for Sam]"), "{o}");
+    e.ok(&["block", "C4", "B1"]);
+    e.ok(&["add", "Hen house photo", "--code", "C5", "--assignee", "sam"]);
+
+    // The agent's view: A1 only, with a pointer to people's work.
+    let r = e.ok(&["ready"]);
+    assert!(r.contains("A1") && !r.contains("Barn icons"), "{r}");
+    assert!(r.contains("2 ready for people") && r.contains("Sam: C4, C5"), "{r}");
+    let r = e.ok(&["ready", "--assignee", "sam"]);
+    assert!(r.contains("C4") && r.contains("C5") && !r.contains("A1"), "{r}");
+    assert!(e.ok(&["ready", "--assignee", "all"]).contains("A1"));
+    assert!(e.ok(&["ready", "--assignee", "claude"]).contains("A1"));
+    assert!(e.ok(&["next"]).starts_with("#1"));
+    assert!(e.ok(&["next", "--assignee", "Sam"]).contains("Barn icons"));
+    let l = e.ok(&["list", "--assignee", "Sam"]);
+    assert_eq!(l.lines().count(), 2, "{l}");
+
+    // Session context: people's tickets listed apart, so the agent can say what waits on them.
+    let c = e.ok(&["context"]);
+    assert!(c.contains("For people, not for you"), "{c}");
+    assert!(c.lines().any(|l| l.contains("C4") && l.contains("[for Sam]")), "{c}");
+    let cj: serde_json::Value = serde_json::from_str(&e.ok(&["context", "--json"])).unwrap();
+    assert_eq!(cj["for_people"].as_array().unwrap().len(), 2);
+    assert!(cj["ready"].as_array().unwrap().iter().all(|t| t["assignee"].is_null()));
+
+    // An agent cannot start a person's ticket; a person can.
+    let o = e.run_in(&e.dir, &["start", "C4"], None, &[("TK_AUTHOR", "agent")]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("assigned to Sam") && o.err.contains("--assignee claude"), "{}", o.err);
+    e.ok(&["start", "C4"]);
+    e.ok(&["done", "C4"]);
+    assert!(!e.ok(&["show", "B1"]).contains("C4  done  Barn icons  [for Sam]  [blocked"), "done blockers stop blocking");
+
+    // Handing back to the agent clears the field; "claude" is never stored.
+    e.ok(&["edit", "C5", "--assignee", "Claude"]);
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["show", "C5", "--json"])).unwrap();
+    assert!(j["assignee"].is_null());
+    let jsonl = std::fs::read_to_string(e.dir.join(".tk/tickets.jsonl")).unwrap();
+    assert_eq!(jsonl.matches("\"assignee\"").count(), 1, "only C4 keeps one: {jsonl}");
+    assert!(jsonl.lines().next().unwrap().starts_with("{\"body\""), "unassigned lines are unchanged");
+    assert!(e.ok(&["show", "C4"]).contains("for: Sam"));
+    e.ok(&["check"]);
 }

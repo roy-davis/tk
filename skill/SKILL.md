@@ -21,6 +21,10 @@ SQLite cache. Every command is one call with no prompts. Ids are `12`, `#12` or 
 Ready means: open, every blocker done or cancelled (its parent's blockers too), and no
 open sub-tickets. A parent with open sub-tickets is a container; work its sub-tickets.
 
+Tickets marked `[for <name>]` belong to a person (assets, accounts, decisions only they can
+make). `tk next`, `tk ready` and `tk context` leave them out and `tk start` refuses them. When
+your work waits on one, tell the user which ticket and what it needs, then take other work.
+
 ## Context rules
 
 - Start from `tk next` or `tk ready`. Use `tk list` only to answer a question about the backlog.
@@ -55,7 +59,7 @@ Writing (each prints the resulting one-line ticket):
 
 | Command | Effect |
 | --- | --- |
-| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin |
+| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person |
 | `tk edit B1 --title ... --body -` | Change only the fields given; `""` clears a field |
 | `tk start B1` / `tk done B1 [--note -]` | Begin / finish |
 | `tk cancel B1 --note "why"` / `tk reopen B1` | Abandon / reopen |

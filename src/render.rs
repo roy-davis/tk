@@ -29,18 +29,19 @@ fn status_color(status: &str) -> &'static str {
 /// Suffix such as `[blocked by A1, #7]` for unfinished tickets with live blockers.
 fn suffix(g: &Graph, id: i64) -> String {
     let t = g.get(id);
-    if !unfinished(&t.status) {
-        return String::new();
+    let mut out = Vec::new();
+    if let Some(a) = &t.assignee {
+        out.push(paint(&format!("[for {a}]"), "36"));
     }
-    let b = g.active_blockers(id);
-    if b.is_empty() {
-        return String::new();
+    let b = if unfinished(&t.status) { g.active_blockers(id) } else { Vec::new() };
+    if !b.is_empty() {
+        let names: Vec<String> = b.iter().map(|x| g.name(*x)).collect();
+        out.push(paint(&format!("[blocked by {}]", names.join(", ")), "31"));
     }
-    let names: Vec<String> = b.iter().map(|x| g.name(*x)).collect();
-    paint(&format!("[blocked by {}]", names.join(", ")), "31")
+    out.join("  ")
 }
 
-/// One-line rows: `#12  B1  doing  Daily feed log  [blocked by A1]`.
+/// One-line rows: `#12  B1  doing  Daily feed log  [for Sam]  [blocked by A1]`.
 /// The code column is left out when no ticket in the list has a code.
 pub fn lines(g: &Graph, ids: &[i64], indent: &[usize]) -> Vec<String> {
     let has_code = ids.iter().any(|i| g.get(*i).code.is_some());
@@ -92,6 +93,7 @@ pub fn ticket_json(g: &Graph, id: i64, with_notes: bool) -> Value {
         m.insert("blocked_by".into(), json!(g.active_blockers(id)));
         m.insert("ready".into(), json!(g.is_ready(id)));
         m.insert("children".into(), json!(g.children_of(id)));
+        m.insert("assignee".into(), json!(t.assignee));
     }
     v
 }
@@ -124,7 +126,7 @@ pub fn show(g: &Graph, id: i64, all_notes: bool) -> String {
         t.status.clone()
     };
     let mut meta = vec![format!("status: {state}")];
-    meta.extend([field("kind", &t.kind), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
+    meta.extend([field("for", &t.assignee), field("kind", &t.kind), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
     out.push(meta.join("  "));
     if let Some(p) = t.parent_id {
         if g.t.contains_key(&p) {

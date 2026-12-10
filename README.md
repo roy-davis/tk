@@ -38,6 +38,61 @@ tk done B1 --note - < report.md
 
 `tk --help` lists every command. `tk template` prints the brief template.
 
+### Work for people
+
+Tickets are Claude's unless they name an assignee. Give work only a person can do, such as
+drawing assets or creating accounts, to that person, and make it block the tickets that need it:
+
+```sh
+tk add "Draw the barn icons" --code C4 --assignee Sam --blocked-by A2
+tk block C4 C1              # the egg collection screen waits for the icons
+tk ready --assignee Sam     # Sam's ready tickets; --assignee all for everyone's
+tk edit C4 --assignee claude   # hand it back to the agent
+```
+
+`tk next`, `tk ready` and `tk context` leave people's tickets out, so agents don't pick them up.
+`tk context` lists them separately so an agent can say what its work is waiting on, and an
+agent's `tk start` on one is refused. In one-line output they show as `[for Sam]`. The
+assignee is left out of `tickets.jsonl` for Claude's tickets, so existing lines don't change.
+
+## Checking progress in the browser
+
+```sh
+tk serve --open             # http://127.0.0.1:7700/, refreshes every 5 seconds
+```
+
+The Tickets view lists tickets in status groups (In progress, Ready, Blocked, Open, Done,
+Cancelled), with sub-tickets nested under their parents. A parent from another group is shown
+dimmed for context. Chips on each row show what a ticket is waiting for, sub-ticket progress,
+milestone and kind. The sidebar shows overall progress and progress per milestone; clicking a
+milestone or kind filters the list. The Activity view (`?view=activity`) lists notes, closed
+tickets and new tickets by day. Click any ticket for its brief, relations and notes; links
+such as `/#A1` open one ticket directly. Press `/` to search.
+
+The page can also change tickets. It listens on 127.0.0.1 only and refuses requests
+addressed to any other host. `--port` picks another port, and `--read-only` turns changes off,
+for example for a page left open on a shared screen.
+
+- **Add:** the **New ticket** button (or the `C` key, or `/#new`), or **New sub-ticket** in a
+  ticket's panel, which fills in its parent, milestone and kind. The form has title, code,
+  parent, milestone, kind, blockers and a brief pre-filled with `tk template`.
+- **Status:** the Status menu in a ticket's panel sets Open, In progress, Done or Cancelled.
+  Starting a blocked ticket is refused, as `tk start` does. Cancelling asks for an optional
+  reason, saved as a note. Each change offers Undo.
+- **Notes:** add one at the top of the Notes list. Notes from the page are by `human`.
+- **Edit:** the **Edit** button opens the same form with the ticket's fields and blockers.
+- **Assignees:** the form's Assignee field is Claude unless you type a name. People's tickets
+  show their initials, and the Assignees card in the sidebar filters by person.
+
+Every change runs the same checks as the matching `tk` command, so a taken code, a blocking
+cycle or an unknown ticket is refused with the same reason. There is no delete: cancel a
+ticket instead. A deleted line in `tickets.jsonl` would come back the next time git merges a
+branch that still has it, while a cancelled ticket stays closed.
+
+Any website you visit can send requests to 127.0.0.1, so a change is accepted only when its
+Origin is this server, it is sent as JSON, and it carries a token that the server puts in its
+own page at start-up and that other sites cannot read.
+
 ## Planning a project
 
 The `tk-planner` agent turns a body of docs into a phased plan of vertical slices, then into

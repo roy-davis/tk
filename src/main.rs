@@ -4,6 +4,7 @@ mod check;
 mod model;
 mod render;
 mod store;
+mod web;
 
 use clap::{Parser, Subcommand};
 use model::{now, unfinished, Graph, Note, Rel, Result, Ticket, STATUSES};
@@ -14,7 +15,7 @@ use store::Store;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const TEMPLATE: &str = "Job: what this delivers. Actor: who it is for. Surfaces: screens, units or files it touches.
+pub const TEMPLATE: &str = "Job: what this delivers. Actor: who it is for. Surfaces: screens, units or files it touches.
 Must already exist: tickets or codes this depends on (also recorded with tk block).
 Out of scope: what a neighbouring ticket owns.
 Done when: a checkable outcome, including the tests and walkthrough required.
@@ -77,6 +78,10 @@ struct Filters {
     /// Only this kind
     #[arg(long)]
     kind: Option<String>,
+    /// Only tickets for this person; "claude" for the agent's, "all" for everyone's.
+    /// tk ready and tk next show only the agent's unless this is given.
+    #[arg(long)]
+    assignee: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -101,6 +106,9 @@ enum Cmd {
     },
     /// The first ready ticket, in full
     Next {
+        /// Whose ticket: a person's name, or "all". Default: the agent's
+        #[arg(long)]
+        assignee: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -159,6 +167,9 @@ enum Cmd {
         milestone: Option<String>,
         #[arg(long)]
         parent: Option<String>,
+        /// A person to do it; leave out for the agent (Claude)
+        #[arg(long)]
+        assignee: Option<String>,
         /// Comma-separated ids or codes that block this ticket
         #[arg(long, value_delimiter = ',')]
         blocked_by: Vec<String>,
@@ -181,11 +192,14 @@ enum Cmd {
         milestone: Option<String>,
         #[arg(long)]
         parent: Option<String>,
+        /// A person's name; "claude" or "" gives it back to the agent
+        #[arg(long)]
+        assignee: Option<String>,
         /// "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
         body: Option<String>,
     },
-    /// Set doing (refused while blocked)
+    /// Set doing (refused while blocked, and for an agent on a person's ticket)
     Start { id: String },
     /// Add the note if given, then set done
     Done {
@@ -222,6 +236,21 @@ enum Cmd {
         /// Leave CLAUDE.md and .claude/settings.json alone; print the snippets instead
         #[arg(long)]
         no_claude: bool,
+    },
+    /// Serve a progress page on 127.0.0.1 where you can also add, edit and close tickets
+    Serve {
+        /// Port to listen on; 0 picks a free one
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Open the page in the default browser
+        #[arg(long)]
+        open: bool,
+        /// Only show progress: no adding, editing, notes or status changes
+        #[arg(long)]
+        read_only: bool,
+        /// Editing is the default; kept so older scripts still work
+        #[arg(long, hide = true)]
+        edit: bool,
     },
     /// Print a template: "brief" (a ticket body, the default) or "planning" (.tk/planning.md)
     Template {
@@ -296,6 +325,215 @@ fn author() -> String {
     }
 }
 
+/// The fields of a new ticket, as `tk add` and the web page's form give them.
+pub struct NewTicket {
+    pub title: String,
+    pub code: Option<String>,
+    pub kind: Option<String>,
+    pub project: Option<String>,
+    pub milestone: Option<String>,
+    pub parent: Option<String>,
+    pub assignee: Option<String>,
+    pub blocked_by: Vec<String>,
+    pub body: String,
+}
+
+/// Create a ticket in one write transaction: the same checks for `tk add` and the `tk serve` page.
+pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
+    let title = n.title.trim().to_string();
+    if title.is_empty() {
+        return Err(fail!("The title is empty. Run tk add \"<title>\"."));
+    }
+    s.write(|c, g| {
+        let code = opt(&n.code).flatten();
+        if let Some(cd) = &code {
+            check_code(g, cd, None)?;
+        }
+        let parent = match opt(&n.parent).flatten() {
+            Some(p) => Some(g.resolve(&p)?),
+            None => None,
+        };
+        let mut blockers = Vec::new();
+        for b in n.blocked_by.iter().filter(|b| !b.trim().is_empty()) {
+            let b = g.resolve(b.trim())?;
+            if !blockers.contains(&b) {
+                blockers.push(b);
+            }
+        }
+        let id = g.t.keys().max().copied().unwrap_or(0) + 1;
+        let at = now();
+        let t = Ticket {
+            id,
+            code,
+            title: title.clone(),
+            status: "open".into(),
+            kind: opt(&n.kind).flatten(),
+            project: opt(&n.project).flatten(),
+            milestone: opt(&n.milestone).flatten(),
+            parent_id: parent,
+            assignee: model::normalise_assignee(n.assignee.clone()),
+            body: n.body.clone(),
+            created_at: at.clone(),
+            updated_at: at.clone(),
+            closed_at: None,
+            notes: Vec::<Note>::new(),
+            relations: Vec::new(),
+        };
+        store::insert_ticket(c, &t)?;
+        for b in blockers {
+            store::insert_rel(c, b, &Rel { to: id, kind: "blocks".into(), created_at: Some(at.clone()) })?;
+        }
+        Ok(id)
+    })
+}
+
+/// Set a ticket's status. Starting a ticket checks its blockers, as tk start does;
+/// "doing" on a closed ticket reopens it. Setting the status it already has changes nothing.
+pub fn apply_status(c: &Connection, g: &Graph, id: i64, status: &str) -> Result<()> {
+    if !STATUSES.contains(&status) {
+        return Err(fail!("Unknown status \"{status}\". Use one of: {}.", STATUSES.join(", ")));
+    }
+    if g.get(id).status == status {
+        return Ok(());
+    }
+    if status == "doing" && !g.active_blockers(id).is_empty() {
+        return Err(blocked_error(g, id));
+    }
+    set_status(c, id, status)
+}
+
+/// The note to show after closing a ticket that still has open sub-tickets.
+pub fn open_children_warning(g: &Graph, id: i64) -> Option<String> {
+    let n = g.open_children(id);
+    (n > 0 && !unfinished(&g.get(id).status)).then(|| format!("{} still has {n} open sub-tickets. Run tk tree {}.", g.name(id), g.name(id)))
+}
+
+/// Changes for `tk edit` and the page's Edit form. None leaves a field alone; Some("") clears an
+/// optional field. blocked_by, when given, is the complete set of direct blockers.
+#[derive(Default)]
+pub struct TicketEdit {
+    pub title: Option<String>,
+    pub code: Option<String>,
+    pub kind: Option<String>,
+    pub project: Option<String>,
+    pub milestone: Option<String>,
+    pub parent: Option<String>,
+    pub assignee: Option<String>,
+    pub body: Option<String>,
+    pub blocked_by: Option<Vec<String>>,
+}
+
+/// Apply a TicketEdit in one write transaction. Returns whether anything changed.
+pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, Graph, bool)> {
+    let mut changed = false;
+    let (id, g) = s.write(|c, g| {
+        let id = g.resolve(raw_id)?;
+        let t = g.get(id).clone();
+        let mut set = |col: &str, old: Option<&str>, v: Option<String>| -> Result<()> {
+            if old != v.as_deref() {
+                c.execute(&format!("UPDATE tickets SET {col}=?1 WHERE id=?2"), params![v, id])?;
+                changed = true;
+            }
+            Ok(())
+        };
+        if let Some(title) = &e.title {
+            if title.trim().is_empty() {
+                return Err(fail!("The title cannot be empty."));
+            }
+            set("title", Some(&t.title), Some(title.trim().to_string()))?;
+        }
+        if let Some(cd) = opt(&e.code) {
+            if let Some(cd) = &cd
+                && Some(cd.as_str()) != t.code.as_deref()
+            {
+                check_code(g, cd, Some(id))?;
+            }
+            set("code", t.code.as_deref(), cd)?;
+        }
+        if let Some(v) = opt(&e.kind) {
+            set("kind", t.kind.as_deref(), v)?;
+        }
+        if let Some(v) = opt(&e.project) {
+            set("project", t.project.as_deref(), v)?;
+        }
+        if let Some(v) = opt(&e.milestone) {
+            set("milestone", t.milestone.as_deref(), v)?;
+        }
+        if let Some(a) = &e.assignee {
+            set("assignee", t.assignee.as_deref(), model::normalise_assignee(Some(a.clone())))?;
+        }
+        if let Some(b) = &e.body {
+            set("body", Some(&t.body), Some(b.clone()))?;
+        }
+        if let Some(p) = opt(&e.parent) {
+            let pid = match p {
+                Some(p) => Some(g.resolve(&p)?),
+                None => None,
+            };
+            if let Some(pid) = pid {
+                let mut cur = Some(pid);
+                while let Some(x) = cur {
+                    if x == id {
+                        return Err(fail!(
+                            "Refused: {} is {} itself or one of its sub-tickets. Run tk tree {} to see the hierarchy.",
+                            g.name(pid), g.name(id), g.name(id)
+                        ));
+                    }
+                    cur = g.t.get(&x).and_then(|t| t.parent_id);
+                }
+            }
+            if pid != t.parent_id {
+                c.execute("UPDATE tickets SET parent_id=?1 WHERE id=?2", params![pid, id])?;
+                changed = true;
+            }
+        }
+        if let Some(list) = &e.blocked_by {
+            let mut want = Vec::new();
+            for b in list.iter().filter(|b| !b.trim().is_empty()) {
+                let b = g.resolve(b.trim())?;
+                if b == id {
+                    return Err(fail!("A ticket cannot block itself."));
+                }
+                if !want.contains(&b) {
+                    want.push(b);
+                }
+            }
+            let have = g.blockers_of(id);
+            for b in have.iter().filter(|b| !want.contains(b)) {
+                c.execute("DELETE FROM relations WHERE from_id=?1 AND to_id=?2 AND type='blocks'", params![b, id])?;
+                changed = true;
+            }
+            for b in want.iter().filter(|b| !have.contains(b)) {
+                if let Some(path) = g.blocks_path(id, *b) {
+                    let mut names = vec![g.name(*b)];
+                    names.extend(path.iter().map(|i| g.name(*i)));
+                    return Err(fail!("Refused: {} blocking {} would make a cycle: {}.", g.name(*b), g.name(id), names.join(" → ")));
+                }
+                store::insert_rel(c, *b, &Rel { to: id, kind: "blocks".into(), created_at: Some(now()) })?;
+                changed = true;
+            }
+        }
+        if changed {
+            c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![now(), id])?;
+        }
+        Ok(id)
+    })?;
+    Ok((id, g, changed))
+}
+
+/// The warning for a brief without the lines an agent needs, or None.
+pub fn brief_warning(body: &str, name: &str) -> Option<String> {
+    let lower = body.to_lowercase();
+    let missing: Vec<&str> = [("done when", "Done when"), ("context budget", "Context budget")]
+        .iter()
+        .filter(|(k, _)| !lower.contains(k))
+        .map(|(_, v)| *v)
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!("the body has no {} line. Run tk edit {name} --body - to add it (tk template shows the brief).", missing.join(" or "))
+    })
+}
+
 fn check_code(g: &Graph, code: &str, except: Option<i64>) -> Result<()> {
     if code.chars().all(|c| c.is_ascii_digit()) || code.starts_with('#') || code.contains(char::is_whitespace) {
         return Err(fail!("Code \"{code}\" must not be a number, start with # or contain spaces. Try a code such as B1."));
@@ -307,6 +545,11 @@ fn check_code(g: &Graph, code: &str, except: Option<i64>) -> Result<()> {
 }
 
 fn add_note(c: &Connection, id: i64, body: &str, at: &str) -> Result<()> {
+    add_note_as(c, id, body, at, &author())
+}
+
+/// Add a note by the given author ("agent" or "human"). The web page always passes "human".
+pub fn add_note_as(c: &Connection, id: i64, body: &str, at: &str, author: &str) -> Result<()> {
     let body = body.trim_end();
     if body.is_empty() {
         return Err(fail!("The note is empty. Pass text, or - to read it from standard input."));
@@ -314,7 +557,7 @@ fn add_note(c: &Connection, id: i64, body: &str, at: &str) -> Result<()> {
     let n: i64 = c.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM notes WHERE ticket_id=?1", [id], |r| r.get(0))?;
     c.execute(
         "INSERT INTO notes(ticket_id, id, author, body, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![id, n, author(), body, at],
+        params![id, n, author, body, at],
     )?;
     c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![at, id])?;
     Ok(())
@@ -350,11 +593,36 @@ fn filter(g: &Graph, ids: Vec<i64>, f: &Filters) -> Vec<i64> {
             f.project.as_ref().is_none_or(|p| t.project.as_ref() == Some(p))
                 && f.milestone.as_ref().is_none_or(|m| t.milestone.as_ref() == Some(m))
                 && f.kind.as_ref().is_none_or(|k| t.kind.as_ref() == Some(k))
+                && f.assignee.as_ref().is_none_or(|a| model::assignee_matches(&t.assignee, a))
         })
         .collect()
 }
 
-const NARROW: &str = "Narrow with --project, --milestone or --kind, or pass --limit 0.";
+const NARROW: &str = "Narrow with --project, --milestone, --kind or --assignee, or pass --limit 0.";
+
+/// Ready tickets for tk ready / tk next: the agent's unless --assignee names someone (or all).
+fn ready_ids(g: &Graph, f: &Filters) -> Vec<i64> {
+    let base = if f.assignee.is_some() { g.ready() } else { g.ready_for_agent() };
+    filter(g, base, f)
+}
+
+/// "2 ready for people (Sam: C4, C5). Run tk ready --assignee all." or None.
+fn people_note(g: &Graph) -> Option<String> {
+    let ids: Vec<i64> = g.ready().into_iter().filter(|i| g.get(*i).assignee.is_some()).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let mut by: Vec<(String, Vec<String>)> = Vec::new();
+    for i in &ids {
+        let a = g.get(*i).assignee.clone().unwrap_or_default();
+        match by.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&a)) {
+            Some((_, v)) => v.push(g.name(*i)),
+            None => by.push((a, vec![g.name(*i)])),
+        }
+    }
+    let parts: Vec<String> = by.iter().map(|(n, v)| format!("{n}: {}", v.join(", "))).collect();
+    Some(format!("{} ready for people, not for the agent ({}). Run tk ready --assignee all.", ids.len(), parts.join("; ")))
+}
 
 fn open_read() -> Result<(Store, Graph)> {
     let s = Store::open()?;
@@ -399,7 +667,7 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Context { full, json } => context(full, json),
         Cmd::Ready { f, limit, json } => {
             let (_s, g) = open_read()?;
-            let ids = filter(&g, g.ready(), &f);
+            let ids = ready_ids(&g, &f);
             if json {
                 println!("{}", render::list_json(&g, &ids));
             } else if ids.is_empty() {
@@ -409,11 +677,17 @@ fn run(cmd: Cmd) -> Result<()> {
             } else {
                 render::print_capped(&g, &ids, limit, NARROW);
             }
+            if !json && f.assignee.is_none()
+                && let Some(n) = people_note(&g)
+            {
+                println!("{n}");
+            }
             Ok(())
         }
-        Cmd::Next { json } => {
+        Cmd::Next { assignee, json } => {
             let (_s, g) = open_read()?;
-            match g.ready().first() {
+            let f = Filters { project: None, milestone: None, kind: None, assignee };
+            match ready_ids(&g, &f).first() {
                 Some(id) if json => println!("{}", serde_json::to_string_pretty(&render::ticket_json(&g, *id, true))?),
                 Some(id) => println!("{}", render::show(&g, *id, false)),
                 None if json => println!("null"),
@@ -516,7 +790,7 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Add { title, code, kind, project, milestone, parent, blocked_by, body } => {
+        Cmd::Add { title, code, kind, project, milestone, parent, assignee, blocked_by, body } => {
             let title = title.trim().to_string();
             if title.is_empty() {
                 return Err(fail!("The title is empty. Run tk add \"<title>\"."));
@@ -526,121 +800,25 @@ fn run(cmd: Cmd) -> Result<()> {
                 None => String::new(),
             };
             let mut s = Store::open()?;
-            let (id, g) = s.write(|c, g| {
-                let code = opt(&code).flatten();
-                if let Some(cd) = &code {
-                    check_code(g, cd, None)?;
-                }
-                let parent = match opt(&parent).flatten() {
-                    Some(p) => Some(g.resolve(&p)?),
-                    None => None,
-                };
-                let blockers = blocked_by.iter().filter(|b| !b.trim().is_empty()).map(|b| g.resolve(b)).collect::<Result<Vec<_>>>()?;
-                let id = g.t.keys().max().copied().unwrap_or(0) + 1;
-                let at = now();
-                let t = Ticket {
-                    id,
-                    code,
-                    title,
-                    status: "open".into(),
-                    kind: opt(&kind).flatten(),
-                    project: opt(&project).flatten(),
-                    milestone: opt(&milestone).flatten(),
-                    parent_id: parent,
-                    body: body.clone(),
-                    created_at: at.clone(),
-                    updated_at: at.clone(),
-                    closed_at: None,
-                    notes: Vec::<Note>::new(),
-                    relations: Vec::new(),
-                };
-                store::insert_ticket(c, &t)?;
-                for b in blockers {
-                    store::insert_rel(c, b, &Rel { to: id, kind: "blocks".into(), created_at: Some(at.clone()) })?;
-                }
-                Ok(id)
-            })?;
-            let lower = body.to_lowercase();
-            let missing: Vec<&str> = [("done when", "Done when"), ("context budget", "Context budget")]
-                .iter()
-                .filter(|(k, _)| !lower.contains(k))
-                .map(|(_, v)| *v)
-                .collect();
-            if !missing.is_empty() {
-                eprintln!(
-                    "Warning: the body has no {} line. Run tk edit {} --body - to add it (tk template shows the brief).",
-                    missing.join(" or "),
-                    g.name(id)
-                );
+            let new = NewTicket { title, code, kind, project, milestone, parent, assignee, blocked_by, body };
+            let (id, g) = create_ticket(&mut s, &new)?;
+            if let Some(w) = brief_warning(&new.body, &g.name(id)) {
+                eprintln!("Warning: {w}");
             }
             println!("{}", render::line(&g, id));
             Ok(())
         }
-        Cmd::Edit { id, title, code, kind, project, milestone, parent, body } => {
+        Cmd::Edit { id, title, code, kind, project, milestone, parent, assignee, body } => {
             let body = match body {
                 Some(b) => Some(text_arg(&b)?),
                 None => None,
             };
             let mut s = Store::open()?;
-            let (id, g) = s.write(|c, g| {
-                let id = g.resolve(&id)?;
-                let at = now();
-                let mut changed = false;
-                let mut set = |col: &str, v: Option<String>| -> Result<()> {
-                    c.execute(&format!("UPDATE tickets SET {col}=?1 WHERE id=?2"), params![v, id])?;
-                    changed = true;
-                    Ok(())
-                };
-                if let Some(t) = &title {
-                    if t.trim().is_empty() {
-                        return Err(fail!("The title cannot be empty."));
-                    }
-                    set("title", Some(t.trim().to_string()))?;
-                }
-                if let Some(cd) = opt(&code) {
-                    if let Some(cd) = &cd {
-                        check_code(g, cd, Some(id))?;
-                    }
-                    set("code", cd)?;
-                }
-                if let Some(v) = opt(&kind) {
-                    set("kind", v)?;
-                }
-                if let Some(v) = opt(&project) {
-                    set("project", v)?;
-                }
-                if let Some(v) = opt(&milestone) {
-                    set("milestone", v)?;
-                }
-                if let Some(b) = &body {
-                    set("body", Some(b.clone()))?;
-                }
-                if let Some(p) = opt(&parent) {
-                    let pid = match p {
-                        Some(p) => Some(g.resolve(&p)?),
-                        None => None,
-                    };
-                    if let Some(pid) = pid {
-                        let mut cur = Some(pid);
-                        while let Some(x) = cur {
-                            if x == id {
-                                return Err(fail!(
-                                    "Refused: {} is {} itself or one of its sub-tickets. Run tk tree {} to see the hierarchy.",
-                                    g.name(pid), g.name(id), g.name(id)
-                                ));
-                            }
-                            cur = g.t.get(&x).and_then(|t| t.parent_id);
-                        }
-                    }
-                    c.execute("UPDATE tickets SET parent_id=?1 WHERE id=?2", params![pid, id])?;
-                    changed = true;
-                }
-                if !changed {
-                    return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent or --body."));
-                }
-                c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![at, id])?;
-                Ok(id)
-            })?;
+            let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, body, blocked_by: None };
+            let (id, g, changed) = edit_ticket(&mut s, &id, &e)?;
+            if !changed {
+                return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee or --body."));
+            }
             println!("{}", render::line(&g, id));
             Ok(())
         }
@@ -652,12 +830,15 @@ fn run(cmd: Cmd) -> Result<()> {
                 if t.status == "done" || t.status == "cancelled" {
                     return Err(fail!("{} is {}. Run tk reopen {} first.", g.name(id), t.status, g.name(id)));
                 }
-                if !g.active_blockers(id).is_empty() {
-                    return Err(blocked_error(g, id));
+                if let Some(a) = &t.assignee
+                    && author() == "agent"
+                {
+                    return Err(fail!(
+                        "{} is assigned to {a}, so it is theirs to do. Ask them, or run tk edit {} --assignee claude if they hand it to you.",
+                        g.name(id), g.name(id)
+                    ));
                 }
-                if t.status != "doing" {
-                    set_status(c, id, "doing")?;
-                }
+                apply_status(c, g, id, "doing")?;
                 Ok(id)
             })?;
             println!("{}", render::line(&g, id));
@@ -669,7 +850,7 @@ fn run(cmd: Cmd) -> Result<()> {
             let mut s = Store::open()?;
             let (id, g) = s.write(|c, g| {
                 let id = g.resolve(&id)?;
-                set_status(c, id, "open")?;
+                apply_status(c, g, id, "open")?;
                 Ok(id)
             })?;
             println!("{}", render::line(&g, id));
@@ -741,6 +922,7 @@ fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Init { prefix, no_claude } => init(prefix, no_claude),
+        Cmd::Serve { port, open, read_only, edit: _ } => web::serve(port, open, !read_only),
         Cmd::Template { which } => {
             print!("{}", if which == "planning" { PLANNING_TEMPLATE } else { TEMPLATE });
             Ok(())
@@ -824,9 +1006,8 @@ fn close(id: &str, note: Option<String>, status: &str) -> Result<()> {
         Ok(id)
     })?;
     println!("{}", render::line(&g, id));
-    let open_kids = g.open_children(id);
-    if open_kids > 0 {
-        eprintln!("Note: {} still has {open_kids} open sub-tickets. Run tk tree {}.", g.name(id), g.name(id));
+    if let Some(w) = open_children_warning(&g, id) {
+        eprintln!("Note: {w}");
     }
     Ok(())
 }
@@ -839,7 +1020,8 @@ fn context(full: bool, json: bool) -> Result<()> {
     let s = Store::open_at(dir.clone())?;
     let g = s.graph()?;
     let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
-    let ready = g.ready();
+    let ready = g.ready_for_agent();
+    let people = g.for_people();
     let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
     let open = g.t.values().filter(|t| t.status == "open").count();
     let conventions = std::fs::read_to_string(dir.join("conventions.md")).unwrap_or_default();
@@ -849,6 +1031,7 @@ fn context(full: bool, json: bool) -> Result<()> {
             "ready": ready.iter().take(5).map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "ready_total": ready.len(),
             "blocked_total": blocked,
+            "for_people": people.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "conventions": conventions,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
@@ -880,6 +1063,14 @@ fn context(full: bool, json: bool) -> Result<()> {
         } else {
             out.push("Ready:".into());
         }
+        out.extend(render::lines(&g, shown, &[]));
+    }
+    if !people.is_empty() {
+        let shown = &people[..people.len().min(5)];
+        out.push(format!(
+            "For people, not for you ({}; tk list --assignee all). Tell the user when your work waits on one:",
+            people.len()
+        ));
         out.extend(render::lines(&g, shown, &[]));
     }
     if !conventions.trim().is_empty() {

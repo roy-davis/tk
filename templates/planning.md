@@ -35,6 +35,7 @@ truly does not apply. A section that still holds its prompt counts as not filled
 ## Tickets
 
 > Title pattern, code scheme, the --kind labels in use, --milestone names, --project value.
+> Who does the work agents cannot (assets, accounts, sign-offs): the --assignee names to use.
 
 ## Output
 

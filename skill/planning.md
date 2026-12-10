@@ -26,6 +26,8 @@ Load this only when turning a plan, ADR or spec into tickets.
   for example `Feed quantities in kg (ADR 0007)`. Pass the code with `--code` as well.
 - Use `--project` and `--milestone` to match the plan's structure (`--milestone M1`).
 - Use `--kind` for one label: `slice`, `decision`, `contract`, `spike`, `chore`.
+- Work only a person can do (drawing assets, creating accounts, signing off) gets
+  `--assignee <name>` and blocks the tickets that need it. Agents skip assigned tickets.
 - A milestone-sized chunk with several slices becomes a parent ticket; its slices use
   `--parent`. The parent is never worked directly; close it when its sub-tickets are done.
 
