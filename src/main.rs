@@ -1,0 +1,1060 @@
+//! tk — a local SQLite ticket tracker for coding agents.
+
+mod check;
+mod model;
+mod render;
+mod store;
+
+use clap::{Parser, Subcommand};
+use model::{now, unfinished, Graph, Note, Rel, Result, Ticket, STATUSES};
+use rusqlite::{params, Connection};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use store::Store;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const TEMPLATE: &str = "Job: what this delivers. Actor: who it is for. Surfaces: screens, units or files it touches.
+Must already exist: tickets or codes this depends on (also recorded with tk block).
+Out of scope: what a neighbouring ticket owns.
+Done when: a checkable outcome, including the tests and walkthrough required.
+Context budget: the files and document sections to read, never whole documents.
+UI requirements: screens and states, or \"No screens\".
+Source: the plan, ADR or decision this ticket comes from.
+";
+
+const CLAUDE_SNIPPET: &str = "## Tickets
+Work is tracked with tk. Use the tk skill before picking, creating or closing tickets.
+";
+
+const SETTINGS_SNIPPET: &str = r#"{
+  "permissions": { "allow": ["Bash(tk:*)"] },
+  "env": { "TK_AUTHOR": "agent" },
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "tk context" }] }
+    ]
+  }
+}
+"#;
+
+const PLANNING_TEMPLATE: &str = include_str!("../templates/planning.md");
+
+const PLANNER_AGENT: &str = include_str!("../agents/tk-planner.md");
+
+const SKILL_FILES: [(&str, &str); 5] = [
+    ("SKILL.md", include_str!("../skill/SKILL.md")),
+    ("planning.md", include_str!("../skill/planning.md")),
+    ("briefs.md", include_str!("../skill/briefs.md")),
+    ("reports.md", include_str!("../skill/reports.md")),
+    ("recovery.md", include_str!("../skill/recovery.md")),
+];
+
+const AFTER_HELP: &str = "Working loop:
+  tk next                      first ready ticket, in full
+  tk start B1                  mark it doing
+  tk note B1 \"finding\"         record findings and decisions
+  tk done B1 --note -          close it with a completion report from stdin
+
+Ids: 12, #12 or a code such as B1. Listing commands take --json.
+Errors go to stderr with exit code 1 and name the next command to run.";
+
+#[derive(Parser)]
+#[command(name = "tk", version, about = "Local ticket tracker for coding agents", after_help = AFTER_HELP, arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(clap::Args)]
+struct Filters {
+    /// Only this project
+    #[arg(long)]
+    project: Option<String>,
+    /// Only this milestone
+    #[arg(long)]
+    milestone: Option<String>,
+    /// Only this kind
+    #[arg(long)]
+    kind: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Session start: tickets in progress, the first five ready, project conventions
+    Context {
+        /// Do not stop at 40 lines
+        #[arg(long)]
+        full: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ready tickets: open, unblocked, no open sub-tickets
+    Ready {
+        #[command(flatten)]
+        f: Filters,
+        /// Rows to show; 0 for all
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The first ready ticket, in full
+    Next {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open and doing tickets (--all adds done and cancelled)
+    List {
+        /// open, doing, done, cancelled, blocked or ready
+        #[arg(long)]
+        status: Option<String>,
+        #[command(flatten)]
+        f: Filters,
+        #[arg(long)]
+        all: bool,
+        /// Rows to show; 0 for all
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One ticket: fields, body, blockers, sub-tickets, related, notes
+    Show {
+        id: String,
+        /// "all" to print every note (default: the latest five)
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Parent and sub-ticket hierarchy
+    Tree {
+        id: Option<String>,
+        /// Include done and cancelled top-level tickets
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tickets whose title, code, body or notes contain the text
+    Search {
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a ticket
+    Add {
+        title: String,
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+        #[arg(long)]
+        parent: Option<String>,
+        /// Comma-separated ids or codes that block this ticket
+        #[arg(long, value_delimiter = ',')]
+        blocked_by: Vec<String>,
+        /// Markdown brief; "-" reads standard input
+        #[arg(long, allow_hyphen_values = true)]
+        body: Option<String>,
+    },
+    /// Change only the fields given ("" clears an optional field)
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+        #[arg(long)]
+        parent: Option<String>,
+        /// "-" reads standard input
+        #[arg(long, allow_hyphen_values = true)]
+        body: Option<String>,
+    },
+    /// Set doing (refused while blocked)
+    Start { id: String },
+    /// Add the note if given, then set done
+    Done {
+        id: String,
+        /// "-" reads standard input
+        #[arg(long, allow_hyphen_values = true)]
+        note: Option<String>,
+    },
+    /// Set cancelled
+    Cancel {
+        id: String,
+        #[arg(long, allow_hyphen_values = true)]
+        note: Option<String>,
+    },
+    /// Set open
+    Reopen { id: String },
+    /// Append a note ("-" reads standard input)
+    Note {
+        id: String,
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// <blocker> blocks <blocked>. Refused if it would make a cycle
+    Block { blocker: String, blocked: String },
+    /// Remove a blocks relation
+    Unblock { blocker: String, blocked: String },
+    /// Link two tickets without ordering them
+    Relate { a: String, b: String },
+    /// Create .tk/ here, and connect Claude Code: CLAUDE.md pointer, permissions, hook
+    Init {
+        /// Shown before ticket numbers (default "#")
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Leave CLAUDE.md and .claude/settings.json alone; print the snippets instead
+        #[arg(long)]
+        no_claude: bool,
+    },
+    /// Print a template: "brief" (a ticket body, the default) or "planning" (.tk/planning.md)
+    Template {
+        #[arg(value_parser = ["brief", "planning"], default_value = "brief")]
+        which: String,
+    },
+    /// Recreate the database from tickets.jsonl
+    Rebuild,
+    /// Report broken references, duplicate ids or codes, and cycles
+    Check {
+        /// Merge or renumber duplicate ids and drop broken references
+        #[arg(long)]
+        fix: bool,
+    },
+    /// Manage the Claude Code skill
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// Write the skill to ~/.claude/skills/tk/ and the tk-planner agent to
+    /// ~/.claude/agents/ (or under .claude/ in the project with --project)
+    Install {
+        #[arg(long)]
+        project: bool,
+    },
+}
+
+fn main() {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = e.print();
+            std::process::exit(if e.use_stderr() { 1 } else { 0 });
+        }
+    };
+    if let Err(e) = run(cli.cmd) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+// ---------- helpers ----------
+
+/// `-` reads standard input; anything else is the text itself.
+fn text_arg(s: &str) -> Result<String> {
+    if s == "-" {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        Ok(buf.trim_end_matches('\n').to_string())
+    } else {
+        Ok(s.to_string())
+    }
+}
+
+/// `Some("")` means "clear".
+fn opt(v: &Option<String>) -> Option<Option<String>> {
+    v.as_ref().map(|s| {
+        let s = s.trim();
+        if s.is_empty() { None } else { Some(s.to_string()) }
+    })
+}
+
+fn author() -> String {
+    if std::env::var("TK_AUTHOR").map(|v| v.eq_ignore_ascii_case("agent")).unwrap_or(false) {
+        "agent".into()
+    } else {
+        "human".into()
+    }
+}
+
+fn check_code(g: &Graph, code: &str, except: Option<i64>) -> Result<()> {
+    if code.chars().all(|c| c.is_ascii_digit()) || code.starts_with('#') || code.contains(char::is_whitespace) {
+        return Err(fail!("Code \"{code}\" must not be a number, start with # or contain spaces. Try a code such as B1."));
+    }
+    if let Some(t) = g.t.values().find(|t| t.code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(code)) && Some(t.id) != except) {
+        return Err(fail!("Code {code} is already used by {}. Run tk show {code}, or pick another code.", g.num(t.id)));
+    }
+    Ok(())
+}
+
+fn add_note(c: &Connection, id: i64, body: &str, at: &str) -> Result<()> {
+    let body = body.trim_end();
+    if body.is_empty() {
+        return Err(fail!("The note is empty. Pass text, or - to read it from standard input."));
+    }
+    let n: i64 = c.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM notes WHERE ticket_id=?1", [id], |r| r.get(0))?;
+    c.execute(
+        "INSERT INTO notes(ticket_id, id, author, body, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![id, n, author(), body, at],
+    )?;
+    c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![at, id])?;
+    Ok(())
+}
+
+fn set_status(c: &Connection, id: i64, status: &str) -> Result<()> {
+    let at = now();
+    let closed = if status == "done" || status == "cancelled" { Some(at.clone()) } else { None };
+    c.execute(
+        "UPDATE tickets SET status=?1, updated_at=?2, closed_at=?3 WHERE id=?4",
+        params![status, at, closed, id],
+    )?;
+    Ok(())
+}
+
+fn blocked_error(g: &Graph, id: i64) -> model::Fail {
+    let b = g.active_blockers(id);
+    let list: Vec<String> = b.iter().map(|x| format!("{} ({})", g.name(*x), g.get(*x).status)).collect();
+    let first = g.name(b[0]);
+    let direct = g.blockers_of(id).contains(&b[0]);
+    let fix = if direct {
+        format!("Run tk show {first}, or tk unblock {first} {} if the dependency is wrong.", g.name(id))
+    } else {
+        format!("It blocks the parent ticket. Run tk show {first}.")
+    };
+    fail!("{} is blocked by {}. {fix}", g.name(id), list.join(", "))
+}
+
+fn filter(g: &Graph, ids: Vec<i64>, f: &Filters) -> Vec<i64> {
+    ids.into_iter()
+        .filter(|i| {
+            let t = g.get(*i);
+            f.project.as_ref().is_none_or(|p| t.project.as_ref() == Some(p))
+                && f.milestone.as_ref().is_none_or(|m| t.milestone.as_ref() == Some(m))
+                && f.kind.as_ref().is_none_or(|k| t.kind.as_ref() == Some(k))
+        })
+        .collect()
+}
+
+const NARROW: &str = "Narrow with --project, --milestone or --kind, or pass --limit 0.";
+
+fn open_read() -> Result<(Store, Graph)> {
+    let s = Store::open()?;
+    let p = s.problems()?;
+    if !p.is_empty() {
+        eprintln!("Warning: tickets.jsonl has {p}. Run tk check --fix.");
+    }
+    let g = s.graph()?;
+    Ok((s, g))
+}
+
+fn project_root(dir: &Path) -> PathBuf {
+    dir.parent().map(Path::to_path_buf).unwrap_or_else(|| dir.to_path_buf())
+}
+
+fn parse_version(s: &str) -> Vec<u64> {
+    s.trim().split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+/// One-line warning when the installed skill is missing or older than this binary.
+fn skill_warning(root: &Path) -> Option<String> {
+    let mut paths = vec![root.join(".claude/skills/tk/SKILL.md")];
+    if let Some(h) = std::env::var_os("HOME") {
+        paths.push(PathBuf::from(h).join(".claude/skills/tk/SKILL.md"));
+    }
+    let found = paths.iter().find_map(|p| std::fs::read_to_string(p).ok());
+    let Some(text) = found else {
+        return Some("The tk skill is not installed. Run tk skill install.".into());
+    };
+    let v = text.lines().find_map(|l| l.split("tk-version:").nth(1)).map(|r| r.trim_end_matches("-->").trim().to_string());
+    match v {
+        Some(v) if parse_version(&v) >= parse_version(VERSION) => None,
+        Some(v) => Some(format!("The installed tk skill is from tk {v}; this is tk {VERSION}. Run tk skill install.")),
+        None => Some(format!("The installed tk skill has no version; this is tk {VERSION}. Run tk skill install.")),
+    }
+}
+
+// ---------- commands ----------
+
+fn run(cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Context { full, json } => context(full, json),
+        Cmd::Ready { f, limit, json } => {
+            let (_s, g) = open_read()?;
+            let ids = filter(&g, g.ready(), &f);
+            if json {
+                println!("{}", render::list_json(&g, &ids));
+            } else if ids.is_empty() {
+                let doing = g.t.values().filter(|t| t.status == "doing").count();
+                let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
+                println!("No ready tickets. {doing} in progress, {blocked} blocked. Run tk list to see them.");
+            } else {
+                render::print_capped(&g, &ids, limit, NARROW);
+            }
+            Ok(())
+        }
+        Cmd::Next { json } => {
+            let (_s, g) = open_read()?;
+            match g.ready().first() {
+                Some(id) if json => println!("{}", serde_json::to_string_pretty(&render::ticket_json(&g, *id, true))?),
+                Some(id) => println!("{}", render::show(&g, *id, false)),
+                None if json => println!("null"),
+                None => {
+                    let doing: Vec<String> = g.t.values().filter(|t| t.status == "doing").map(|t| g.name(t.id)).collect();
+                    let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
+                    let d = if doing.is_empty() { "none".into() } else { doing.join(", ") };
+                    println!("No ready tickets. In progress: {d}. Blocked: {blocked}. Run tk list to see them.");
+                }
+            }
+            Ok(())
+        }
+        Cmd::List { status, f, all, limit, json } => {
+            let (_s, g) = open_read()?;
+            if let Some(s) = &status
+                && !STATUSES.contains(&s.as_str()) && s != "blocked" && s != "ready" {
+                    return Err(fail!("Unknown status {s}. Use open, doing, done, cancelled, blocked or ready."));
+                }
+            let ids: Vec<i64> = g
+                .t
+                .keys()
+                .copied()
+                .filter(|i| {
+                    let t = g.get(*i);
+                    match status.as_deref() {
+                        Some("blocked") => g.is_blocked(*i),
+                        Some("ready") => g.is_ready(*i),
+                        Some(s) => t.status == s,
+                        None => all || unfinished(&t.status),
+                    }
+                })
+                .collect();
+            let ids = filter(&g, ids, &f);
+            if json {
+                println!("{}", render::list_json(&g, &ids));
+            } else if ids.is_empty() {
+                println!("No tickets match. Run tk list --all, or tk add \"<title>\" to create one.");
+            } else {
+                render::print_capped(&g, &ids, limit, NARROW);
+            }
+            Ok(())
+        }
+        Cmd::Show { id, notes, json } => {
+            let (_s, g) = open_read()?;
+            let id = g.resolve(&id)?;
+            let all = match notes.as_deref() {
+                None => false,
+                Some("all") => true,
+                Some(o) => return Err(fail!("--notes takes \"all\", not {o}.")),
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&render::ticket_json(&g, id, true))?);
+            } else {
+                println!("{}", render::show(&g, id, all));
+            }
+            Ok(())
+        }
+        Cmd::Tree { id, all, json } => {
+            let (_s, g) = open_read()?;
+            let roots: Vec<i64> = match id {
+                Some(i) => vec![g.resolve(&i)?],
+                None => g.t.values().filter(|t| t.parent_id.is_none_or(|p| !g.t.contains_key(&p))).map(|t| t.id).collect(),
+            };
+            let lines = render::tree(&g, &roots, all);
+            if json {
+                let ids: Vec<i64> = lines.iter().filter_map(|l| {
+                    let n = l.split_whitespace().next()?;
+                    g.resolve(n).ok()
+                }).collect();
+                println!("{}", render::list_json(&g, &ids));
+            } else if lines.is_empty() {
+                println!("No open tickets. Run tk tree --all, or tk add \"<title>\".");
+            } else {
+                for l in lines {
+                    println!("{l}");
+                }
+            }
+            Ok(())
+        }
+        Cmd::Search { text, limit, json } => {
+            let (_s, g) = open_read()?;
+            let q = text.join(" ").to_lowercase();
+            let ids: Vec<i64> = g
+                .t
+                .values()
+                .filter(|t| {
+                    t.title.to_lowercase().contains(&q)
+                        || t.body.to_lowercase().contains(&q)
+                        || t.code.as_deref().is_some_and(|c| c.to_lowercase().contains(&q))
+                        || t.notes.iter().any(|n| n.body.to_lowercase().contains(&q))
+                })
+                .map(|t| t.id)
+                .collect();
+            if json {
+                println!("{}", render::list_json(&g, &ids));
+            } else if ids.is_empty() {
+                println!("No tickets contain \"{q}\".");
+            } else {
+                render::print_capped(&g, &ids, limit, "Use more specific text, or pass --limit 0.");
+            }
+            Ok(())
+        }
+        Cmd::Add { title, code, kind, project, milestone, parent, blocked_by, body } => {
+            let title = title.trim().to_string();
+            if title.is_empty() {
+                return Err(fail!("The title is empty. Run tk add \"<title>\"."));
+            }
+            let body = match body {
+                Some(b) => text_arg(&b)?,
+                None => String::new(),
+            };
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let code = opt(&code).flatten();
+                if let Some(cd) = &code {
+                    check_code(g, cd, None)?;
+                }
+                let parent = match opt(&parent).flatten() {
+                    Some(p) => Some(g.resolve(&p)?),
+                    None => None,
+                };
+                let blockers = blocked_by.iter().filter(|b| !b.trim().is_empty()).map(|b| g.resolve(b)).collect::<Result<Vec<_>>>()?;
+                let id = g.t.keys().max().copied().unwrap_or(0) + 1;
+                let at = now();
+                let t = Ticket {
+                    id,
+                    code,
+                    title,
+                    status: "open".into(),
+                    kind: opt(&kind).flatten(),
+                    project: opt(&project).flatten(),
+                    milestone: opt(&milestone).flatten(),
+                    parent_id: parent,
+                    body: body.clone(),
+                    created_at: at.clone(),
+                    updated_at: at.clone(),
+                    closed_at: None,
+                    notes: Vec::<Note>::new(),
+                    relations: Vec::new(),
+                };
+                store::insert_ticket(c, &t)?;
+                for b in blockers {
+                    store::insert_rel(c, b, &Rel { to: id, kind: "blocks".into(), created_at: Some(at.clone()) })?;
+                }
+                Ok(id)
+            })?;
+            let lower = body.to_lowercase();
+            let missing: Vec<&str> = [("done when", "Done when"), ("context budget", "Context budget")]
+                .iter()
+                .filter(|(k, _)| !lower.contains(k))
+                .map(|(_, v)| *v)
+                .collect();
+            if !missing.is_empty() {
+                eprintln!(
+                    "Warning: the body has no {} line. Run tk edit {} --body - to add it (tk template shows the brief).",
+                    missing.join(" or "),
+                    g.name(id)
+                );
+            }
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Edit { id, title, code, kind, project, milestone, parent, body } => {
+            let body = match body {
+                Some(b) => Some(text_arg(&b)?),
+                None => None,
+            };
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let id = g.resolve(&id)?;
+                let at = now();
+                let mut changed = false;
+                let mut set = |col: &str, v: Option<String>| -> Result<()> {
+                    c.execute(&format!("UPDATE tickets SET {col}=?1 WHERE id=?2"), params![v, id])?;
+                    changed = true;
+                    Ok(())
+                };
+                if let Some(t) = &title {
+                    if t.trim().is_empty() {
+                        return Err(fail!("The title cannot be empty."));
+                    }
+                    set("title", Some(t.trim().to_string()))?;
+                }
+                if let Some(cd) = opt(&code) {
+                    if let Some(cd) = &cd {
+                        check_code(g, cd, Some(id))?;
+                    }
+                    set("code", cd)?;
+                }
+                if let Some(v) = opt(&kind) {
+                    set("kind", v)?;
+                }
+                if let Some(v) = opt(&project) {
+                    set("project", v)?;
+                }
+                if let Some(v) = opt(&milestone) {
+                    set("milestone", v)?;
+                }
+                if let Some(b) = &body {
+                    set("body", Some(b.clone()))?;
+                }
+                if let Some(p) = opt(&parent) {
+                    let pid = match p {
+                        Some(p) => Some(g.resolve(&p)?),
+                        None => None,
+                    };
+                    if let Some(pid) = pid {
+                        let mut cur = Some(pid);
+                        while let Some(x) = cur {
+                            if x == id {
+                                return Err(fail!(
+                                    "Refused: {} is {} itself or one of its sub-tickets. Run tk tree {} to see the hierarchy.",
+                                    g.name(pid), g.name(id), g.name(id)
+                                ));
+                            }
+                            cur = g.t.get(&x).and_then(|t| t.parent_id);
+                        }
+                    }
+                    c.execute("UPDATE tickets SET parent_id=?1 WHERE id=?2", params![pid, id])?;
+                    changed = true;
+                }
+                if !changed {
+                    return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent or --body."));
+                }
+                c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![at, id])?;
+                Ok(id)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Start { id } => {
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let id = g.resolve(&id)?;
+                let t = g.get(id);
+                if t.status == "done" || t.status == "cancelled" {
+                    return Err(fail!("{} is {}. Run tk reopen {} first.", g.name(id), t.status, g.name(id)));
+                }
+                if !g.active_blockers(id).is_empty() {
+                    return Err(blocked_error(g, id));
+                }
+                if t.status != "doing" {
+                    set_status(c, id, "doing")?;
+                }
+                Ok(id)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Done { id, note } => close(&id, note, "done"),
+        Cmd::Cancel { id, note } => close(&id, note, "cancelled"),
+        Cmd::Reopen { id } => {
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let id = g.resolve(&id)?;
+                set_status(c, id, "open")?;
+                Ok(id)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Note { id, text } => {
+            let text = if text.len() == 1 { text_arg(&text[0])? } else { text.join(" ") };
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let id = g.resolve(&id)?;
+                add_note(c, id, &text, &now())?;
+                Ok(id)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Block { blocker, blocked } => {
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let a = g.resolve(&blocker)?;
+                let b = g.resolve(&blocked)?;
+                if a == b {
+                    return Err(fail!("A ticket cannot block itself."));
+                }
+                if let Some(path) = g.blocks_path(b, a) {
+                    let mut names = vec![g.name(a)];
+                    names.extend(path.iter().map(|i| g.name(*i)));
+                    return Err(fail!(
+                        "Refused: {} blocking {} would make a cycle: {}. Run tk show {} to see what it blocks.",
+                        g.name(a), g.name(b), names.join(" → "), g.name(b)
+                    ));
+                }
+                store::insert_rel(c, a, &Rel { to: b, kind: "blocks".into(), created_at: Some(now()) })?;
+                Ok(b)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Unblock { blocker, blocked } => {
+            let mut s = Store::open()?;
+            let (id, g) = s.write(|c, g| {
+                let a = g.resolve(&blocker)?;
+                let b = g.resolve(&blocked)?;
+                let n = c.execute("DELETE FROM relations WHERE from_id=?1 AND to_id=?2 AND type='blocks'", params![a, b])?;
+                if n == 0 {
+                    return Err(fail!("{} does not block {}. Run tk show {} to see its blockers.", g.name(a), g.name(b), g.name(b)));
+                }
+                Ok(b)
+            })?;
+            println!("{}", render::line(&g, id));
+            Ok(())
+        }
+        Cmd::Relate { a, b } => {
+            let mut s = Store::open()?;
+            let ((a, b), g) = s.write(|c, g| {
+                let a = g.resolve(&a)?;
+                let b = g.resolve(&b)?;
+                if a == b {
+                    return Err(fail!("A ticket cannot relate to itself."));
+                }
+                if !g.related_to(a).contains(&b) {
+                    store::insert_rel(c, a, &Rel { to: b, kind: "relates".into(), created_at: Some(now()) })?;
+                }
+                Ok((a, b))
+            })?;
+            for l in render::lines(&g, &[a, b], &[]) {
+                println!("{l}");
+            }
+            Ok(())
+        }
+        Cmd::Init { prefix, no_claude } => init(prefix, no_claude),
+        Cmd::Template { which } => {
+            print!("{}", if which == "planning" { PLANNING_TEMPLATE } else { TEMPLATE });
+            Ok(())
+        }
+        Cmd::Rebuild => {
+            let mut s = Store::open()?;
+            let n = s.force_rebuild()?;
+            println!("Rebuilt .tk/tk.db from tickets.jsonl: {n} tickets.");
+            let p = s.problems()?;
+            if !p.is_empty() {
+                eprintln!("Warning: tickets.jsonl has {p}. Run tk check --fix.");
+            }
+            Ok(())
+        }
+        Cmd::Check { fix } => {
+            let mut s = Store::open()?;
+            let rep = s.with_raw(|raw| {
+                let (rep, repl) = check::run(raw, fix);
+                Ok((rep, repl))
+            })?;
+            for f in &rep.fixed {
+                println!("{f}");
+            }
+            if rep.problems.is_empty() {
+                let n = s.graph()?.t.len();
+                println!("No problems in {n} tickets.");
+                Ok(())
+            } else {
+                for p in &rep.problems {
+                    println!("{p}");
+                }
+                if fix {
+                    Err(fail!("{} problems need a person's choice; see the lines above.", rep.problems.len()))
+                } else {
+                    Err(fail!("{} problems. Run tk check --fix to repair duplicates and broken references.", rep.problems.len()))
+                }
+            }
+        }
+        Cmd::Skill { cmd: SkillCmd::Install { project } } => {
+            let base = if project {
+                let root = store::find_dir().map(|d| project_root(&d)).unwrap_or(std::env::current_dir()?);
+                root.join(".claude")
+            } else {
+                let home = std::env::var_os("HOME").ok_or_else(|| fail!("HOME is not set. Run tk skill install --project instead."))?;
+                PathBuf::from(home).join(".claude")
+            };
+            let dest = base.join("skills/tk");
+            std::fs::create_dir_all(&dest)?;
+            for (name, text) in SKILL_FILES {
+                std::fs::write(dest.join(name), text.replace("{{TK_VERSION}}", VERSION))?;
+            }
+            // A copy without the version marker is the user's own: leave it alone.
+            let agents = base.join("agents");
+            let agent = agents.join("tk-planner.md");
+            let owned = std::fs::read_to_string(&agent).map(|t| !t.contains("tk-version:")).unwrap_or(false);
+            if owned {
+                println!("Kept {}: it has no tk-version line, so it is your own copy.", agent.display());
+            } else {
+                std::fs::create_dir_all(&agents)?;
+                std::fs::write(&agent, PLANNER_AGENT.replace("{{TK_VERSION}}", VERSION))?;
+                println!("Installed the tk-planner agent to {}.", agent.display());
+            }
+            println!("Installed the tk {VERSION} skill ({} files) to {}.", SKILL_FILES.len(), dest.display());
+            Ok(())
+        }
+    }
+}
+
+fn close(id: &str, note: Option<String>, status: &str) -> Result<()> {
+    let note = match note {
+        Some(n) => Some(text_arg(&n)?),
+        None => None,
+    };
+    let mut s = Store::open()?;
+    let (id, g) = s.write(|c, g| {
+        let id = g.resolve(id)?;
+        if let Some(n) = &note {
+            add_note(c, id, n, &now())?;
+        }
+        set_status(c, id, status)?;
+        Ok(id)
+    })?;
+    println!("{}", render::line(&g, id));
+    let open_kids = g.open_children(id);
+    if open_kids > 0 {
+        eprintln!("Note: {} still has {open_kids} open sub-tickets. Run tk tree {}.", g.name(id), g.name(id));
+    }
+    Ok(())
+}
+
+fn context(full: bool, json: bool) -> Result<()> {
+    // Silent outside a tk project, so the session hook never errors.
+    let Some(dir) = store::find_dir() else {
+        return Ok(());
+    };
+    let s = Store::open_at(dir.clone())?;
+    let g = s.graph()?;
+    let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
+    let ready = g.ready();
+    let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
+    let open = g.t.values().filter(|t| t.status == "open").count();
+    let conventions = std::fs::read_to_string(dir.join("conventions.md")).unwrap_or_default();
+    if json {
+        let v = serde_json::json!({
+            "in_progress": doing.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
+            "ready": ready.iter().take(5).map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
+            "ready_total": ready.len(),
+            "blocked_total": blocked,
+            "conventions": conventions,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    let mut out: Vec<String> = Vec::new();
+    let p = s.problems()?;
+    if !p.is_empty() {
+        out.push(format!("Warning: tickets.jsonl has {p}. Run tk check --fix."));
+    }
+    if let Some(w) = skill_warning(&project_root(&dir)) {
+        out.push(w);
+    }
+    out.push(format!(
+        "tk: {} in progress, {} ready, {blocked} blocked, {open} open. Use the tk skill for ticket work.",
+        doing.len(),
+        ready.len()
+    ));
+    if !doing.is_empty() {
+        out.push("In progress:".into());
+        out.extend(render::lines(&g, &doing, &[]));
+    }
+    if ready.is_empty() {
+        out.push("Nothing is ready.".into());
+    } else {
+        let shown = &ready[..ready.len().min(5)];
+        if ready.len() > 5 {
+            out.push(format!("Ready (first 5 of {}; tk ready for all):", ready.len()));
+        } else {
+            out.push("Ready:".into());
+        }
+        out.extend(render::lines(&g, shown, &[]));
+    }
+    if !conventions.trim().is_empty() {
+        out.push("Conventions (.tk/conventions.md):".into());
+        out.extend(conventions.trim_end().lines().map(str::to_string));
+    }
+    if !full && out.len() > 40 {
+        let more = out.len() - 39;
+        out.truncate(39);
+        out.push(format!("… {more} more lines. Run tk context --full to see the rest."));
+    }
+    println!("{}", out.join("\n"));
+    Ok(())
+}
+
+fn ensure_line(path: &Path, line: &str) -> Result<bool> {
+    let cur = std::fs::read_to_string(path).unwrap_or_default();
+    if cur.lines().any(|l| l.trim() == line) {
+        return Ok(false);
+    }
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(line);
+    next.push('\n');
+    std::fs::write(path, next)?;
+    Ok(true)
+}
+
+fn init(prefix: Option<String>, no_claude: bool) -> Result<()> {
+    let root = std::env::current_dir()?;
+    let dir = root.join(".tk");
+    let existed = dir.is_dir();
+    std::fs::create_dir_all(&dir)?;
+    let cfg_path = dir.join("config.json");
+    if !cfg_path.exists() || prefix.is_some() {
+        let p = prefix.unwrap_or_else(|| "#".into());
+        if p.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+            return Err(fail!("The prefix must not end in a digit. Try tk init --prefix tk-."));
+        }
+        let cfg = store::Config { prefix: p, schema: store::SCHEMA };
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg)? + "\n")?;
+    }
+    let jsonl = dir.join(store::JSONL);
+    if !jsonl.exists() {
+        std::fs::write(&jsonl, "")?;
+    }
+    ensure_line(&root.join(".gitignore"), ".tk/tk.db*")?;
+    ensure_line(&root.join(".gitignore"), ".tk/*.tmp*")?;
+    // Union merge keeps both sides' ticket lines, so merges stay clean text;
+    // tk check --fix then resolves any duplicate ids.
+    ensure_line(&root.join(".gitattributes"), ".tk/tickets.jsonl merge=union")?;
+    Store::open_at(dir)?;
+
+    if existed {
+        println!("tk is already set up in {}.", root.display());
+    } else {
+        println!("Created .tk/ in {}. Added the database to .gitignore and a union merge rule to .gitattributes.", root.display());
+    }
+
+    if no_claude {
+        println!("\nAdd to CLAUDE.md:\n\n{CLAUDE_SNIPPET}");
+        println!("Merge into .claude/settings.json:\n\n{SETTINGS_SNIPPET}");
+    } else {
+        println!("{}", connect_claude_md(&root.join("CLAUDE.md"))?);
+        match merge_settings(&root.join(".claude/settings.json")) {
+            Ok(msg) => println!("{msg}"),
+            Err(why) => {
+                eprintln!("Warning: left .claude/settings.json unchanged: {why}");
+                eprintln!("Merge this in by hand:\n\n{SETTINGS_SNIPPET}");
+            }
+        }
+    }
+    let mut next = Vec::new();
+    if skill_warning(&root).is_some() {
+        next.push("run tk skill install");
+    }
+    next.push("put rules for every ticket in .tk/conventions.md");
+    next.push("before planning, run tk template planning > .tk/planning.md and fill it in (or let the tk-planner agent draft it)");
+    println!("Next: {}.", next.join("; "));
+    Ok(())
+}
+
+/// Append the two-line pointer to CLAUDE.md unless it is already there.
+fn connect_claude_md(path: &Path) -> Result<String> {
+    let cur = std::fs::read_to_string(path).unwrap_or_default();
+    if cur.contains("Use the tk skill") {
+        return Ok("CLAUDE.md already points to the tk skill.".into());
+    }
+    let mut next = cur.clone();
+    if !next.is_empty() {
+        if !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push('\n');
+    }
+    next.push_str(CLAUDE_SNIPPET);
+    std::fs::write(path, next)?;
+    Ok(if cur.is_empty() {
+        "Created CLAUDE.md with the pointer to the tk skill.".into()
+    } else {
+        "Added the tk pointer to the end of CLAUDE.md.".into()
+    })
+}
+
+/// Merge the allow rule, TK_AUTHOR and the SessionStart hook into
+/// .claude/settings.json, keeping everything already there. Returns a summary,
+/// or the reason the file was left alone.
+fn merge_settings(path: &Path) -> std::result::Result<String, String> {
+    use serde_json::{json, Map, Value};
+    let existing = match std::fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => Some(t),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut root: Value = match &existing {
+        Some(t) => serde_json::from_str(t).map_err(|e| format!("it is not plain JSON ({e})"))?,
+        None => json!({}),
+    };
+    let obj = root.as_object_mut().ok_or("its top level is not an object")?;
+    fn child<'a>(m: &'a mut Map<String, Value>, key: &str, empty: Value) -> std::result::Result<&'a mut Value, String> {
+        let v = m.entry(key).or_insert(empty.clone());
+        if std::mem::discriminant(v) != std::mem::discriminant(&empty) {
+            return Err(format!("\"{key}\" is not {}", if empty.is_array() { "a list" } else { "an object" }));
+        }
+        Ok(v)
+    }
+    let mut done = Vec::new();
+    let mut notes = Vec::new();
+
+    let perms = child(obj, "permissions", json!({}))?.as_object_mut().unwrap();
+    let allow = child(perms, "allow", json!([]))?.as_array_mut().unwrap();
+    if !allow.iter().any(|v| v == "Bash(tk:*)") {
+        allow.push(json!("Bash(tk:*)"));
+        done.push("allowed Bash(tk:*)");
+    }
+
+    let env = child(obj, "env", json!({}))?.as_object_mut().unwrap();
+    match env.get("TK_AUTHOR").and_then(Value::as_str) {
+        None => {
+            env.insert("TK_AUTHOR".into(), json!("agent"));
+            done.push("set TK_AUTHOR=agent");
+        }
+        Some("agent") => {}
+        Some(other) => notes.push(format!("TK_AUTHOR is \"{other}\", so agent notes are not labelled agent")),
+    }
+
+    let hooks = child(obj, "hooks", json!({}))?.as_object_mut().unwrap();
+    let start = child(hooks, "SessionStart", json!([]))?.as_array_mut().unwrap();
+    let has_hook = start.iter().any(|entry| {
+        entry["hooks"].as_array().is_some_and(|hs| {
+            hs.iter().any(|h| h["command"].as_str().is_some_and(|c| c.trim() == "tk context"))
+        })
+    });
+    if !has_hook {
+        start.push(json!({ "hooks": [{ "type": "command", "command": "tk context" }] }));
+        done.push("added the SessionStart hook running tk context");
+    }
+
+    let rel = ".claude/settings.json";
+    let mut msg = if done.is_empty() {
+        format!("{rel} already has the tk permission, TK_AUTHOR and hook.")
+    } else {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())? + "\n";
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
+        let verb = if existing.is_some() { "Updated" } else { "Created" };
+        format!("{verb} {rel}: {}.", done.join(", "))
+    };
+    for n in notes {
+        msg.push_str(&format!(" Note: {n}."));
+    }
+    Ok(msg)
+}

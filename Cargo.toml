@@ -1,0 +1,11 @@
+[package]
+name = "tk"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
