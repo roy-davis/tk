@@ -243,8 +243,9 @@ fn block_refuses_cycles_and_names_them() {
     let err = e.fails(&["block", "A1", "A1"]);
     assert!(err.contains("itself"));
     // Parent cycles too.
-    e.ok(&["edit", "B1", "--parent", "A1"]);
-    let err = e.fails(&["edit", "A1", "--parent", "B1"]);
+    e.ok(&["add", "Feed store", "--code", "S1"]);
+    e.ok(&["edit", "B1", "--parent", "S1"]);
+    let err = e.fails(&["edit", "S1", "--parent", "B1"]);
     assert!(err.contains("Refused"), "{err}");
 }
 
@@ -846,6 +847,10 @@ fn serve_changes_status_notes_and_fields_like_the_cli() {
     let (code, v) = post_to(port, "/api/ticket/B1/status", &h, r#"{"status":"doing"}"#);
     assert_eq!(code, 400);
     assert!(v["error"].as_str().unwrap().contains("A1"), "{v}");
+    // So is finishing one.
+    let (code, v) = post_to(port, "/api/ticket/B1/status", &h, r#"{"status":"done"}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("waiting for A1"), "{v}");
     let (code, v) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"doing"}"#);
     assert_eq!((code, v["before"].as_str()), (201, Some("open")), "{v}");
     let (code, _) = post_to(port, "/api/ticket/A1/status", &h, r#"{"status":"done"}"#);
@@ -876,7 +881,7 @@ fn serve_changes_status_notes_and_fields_like_the_cli() {
 
     // Edit: fields, clearing, and the full set of blockers.
     let (code, v) = post_to(port, "/api/ticket/B3/edit", &h,
-        r#"{"title":"Weekly hay report","code":"B3","kind":"","milestone":"M2","parent":"A1","blocked_by":["A1"],"body":"Done when: report shows.\nContext budget: docs/hay.md."}"#);
+        r#"{"title":"Weekly hay report","code":"B3","kind":"","milestone":"M2","parent":"B4","blocked_by":["A1"],"body":"Done when: report shows.\nContext budget: docs/hay.md."}"#);
     assert_eq!(code, 201, "{v}");
     assert_eq!(v["changed"], true);
     assert!(v["warning"].is_null());
@@ -885,7 +890,7 @@ fn serve_changes_status_notes_and_fields_like_the_cli() {
     assert_eq!(b3["milestone"], "M2");
     assert!(b3["kind"].is_null());
     let blockers = e.ok(&["show", "B3"]);
-    assert!(!blockers.contains("B1"), "{blockers}");
+    assert!(blockers.contains("Blocked by:\n  #1  A1  doing  Animal register\n\n"), "{blockers}");
     let (_, v) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"title":"Weekly hay report"}"#);
     assert_eq!(v["changed"], false);
     let (code, _) = post_to(port, "/api/ticket/B3/edit", &h, r#"{"priority":"urgent"}"#);
@@ -900,8 +905,9 @@ fn serve_changes_status_notes_and_fields_like_the_cli() {
     let (code, v) = post_to(port, "/api/ticket/A1/edit", &h, r#"{"blocked_by":["B3"]}"#);
     assert_eq!(code, 400);
     assert!(v["error"].as_str().unwrap().contains("cycle"), "{v}");
-    let (code, _) = post_to(port, "/api/ticket/A1/edit", &h, r#"{"parent":"B3"}"#);
+    let (code, v) = post_to(port, "/api/ticket/B4/edit", &h, r#"{"parent":"B3"}"#);
     assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("sub-tickets"), "{v}");
     let (code, _) = post_to(port, "/api/ticket/Z9/edit", &h, r#"{"title":"x"}"#);
     assert_eq!(code, 400);
 
@@ -1019,4 +1025,175 @@ fn next_asks_the_user_when_nothing_separates_ready_tickets() {
     let j: serde_json::Value = serde_json::from_str(&e.ok(&["next", "--json"])).unwrap();
     assert_eq!((j["id"].as_i64(), j["choice"].as_str()), (Some(3), Some("clear")));
     assert!(!e.ok(&["context"]).contains("Nothing separates"));
+}
+
+#[test]
+fn done_refuses_blocked_but_cancel_does_not() {
+    let e = Env::new();
+    e.chain();
+    let err = e.fails(&["done", "B1"]);
+    assert_eq!(err.trim(), "B1 is blocked by A1 (open). Run tk show A1, or tk unblock A1 B1 if the dependency is wrong.");
+    // Through a blocked parent too.
+    e.ok(&["add", "Child", "--code", "K1", "--parent", "B1"]);
+    assert!(e.fails(&["done", "K1"]).contains("blocked by A1"));
+    // A refused done adds no note.
+    assert!(!e.fails(&["done", "B2", "--note", "finished"]).is_empty());
+    assert!(!e.ok(&["show", "B2"]).contains("finished"));
+    // Dropping blocked work is fine.
+    assert!(e.ok(&["cancel", "B5"]).contains("cancelled"));
+    e.ok(&["done", "A1"]);
+    e.ok(&["done", "K1"]);
+    assert!(e.ok(&["done", "B1"]).contains("done"));
+}
+
+#[test]
+fn blocking_a_ticket_in_progress_warns_and_counts_it_blocked() {
+    let e = Env::new();
+    e.ok(&["add", "Fence", "--code", "F1"]);
+    e.ok(&["add", "Gate", "--code", "G1"]);
+    e.ok(&["start", "G1"]);
+    let o = e.run(&["block", "F1", "G1"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.err.contains("G1 is already in progress. Stop work on it until F1 is done."), "{}", o.err);
+    assert!(codes(&e.ok(&["list", "--status", "blocked"])).contains(&"G1".to_string()));
+    assert!(e.ok(&["show", "G1"]).contains("status: doing (blocked)"));
+    // Blocking an open ticket says nothing extra.
+    e.ok(&["add", "Hinge", "--code", "H1"]);
+    assert!(e.run(&["block", "F1", "H1"]).err.is_empty());
+}
+
+#[test]
+fn reopening_a_blocker_names_work_built_on_it() {
+    let e = Env::new();
+    e.chain();
+    e.ok(&["done", "A1"]);
+    e.ok(&["done", "B1"]);
+    e.ok(&["start", "B2"]);
+    let o = e.run(&["reopen", "A1"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.err.contains("A1 is open again, but B1 (done) depends on it. Check B1 still holds, or run tk reopen B1."), "{}", o.err);
+    // tk check reports finished work whose blockers are unfinished.
+    let c = e.run(&["check"]);
+    assert_eq!(c.code, 1);
+    assert!(c.out.contains("B1 is done, but its blocker A1 is open. Run tk reopen B1, or tk done A1 if it is finished."), "{}", c.out);
+    e.ok(&["done", "A1"]);
+    e.ok(&["check"]);
+}
+
+#[test]
+fn deadlocks_through_parents_are_refused() {
+    let e = Env::new();
+    e.ok(&["add", "Barn", "--code", "P"]);
+    e.ok(&["add", "Roof", "--code", "C", "--parent", "P"]);
+    // A sub-ticket blocking its parent, or a parent blocking its sub-ticket.
+    let err = e.fails(&["block", "C", "P"]);
+    assert!(err.contains("would wait on each other forever: C waits for C, which blocks its parent P."), "{err}");
+    assert!(e.fails(&["block", "P", "C"]).contains("would wait on each other forever"));
+    // A parent's blocker that waits on one of its sub-tickets.
+    e.ok(&["add", "Paint", "--code", "X"]);
+    e.ok(&["block", "X", "P"]);
+    let err = e.fails(&["block", "C", "X"]);
+    assert!(err.contains("forever: X waits for C, which blocks it; C waits for X, which blocks its parent P."), "{err}");
+    assert!(err.contains("A sub-ticket waits for its parent's blockers, and a parent for its sub-tickets."), "{err}");
+    // Through tk add and tk edit too.
+    assert!(e.fails(&["add", "Door", "--parent", "P", "--blocked-by", "P"]).contains("forever"));
+    e.ok(&["add", "Gate", "--code", "G"]);
+    e.ok(&["add", "Latch", "--code", "L", "--blocked-by", "G"]);
+    assert!(e.fails(&["edit", "G", "--parent", "L"]).contains("forever"));
+    // Nothing was written by the refused changes.
+    assert_eq!(codes(&e.ok(&["list", "--status", "ready"])), vec!["X", "G"]);
+}
+
+#[test]
+fn check_reports_deadlocks_through_parents() {
+    let e = Env::new();
+    e.ok(&["add", "Barn", "--code", "P"]);
+    e.ok(&["add", "Roof", "--code", "C", "--parent", "P"]);
+    // C blocks its parent P, written past the CLI (as a git merge could).
+    let t = e.jsonl().lines().map(|l| if l.contains("\"code\":\"C\"") { l.replace("\"relations\":[]", "\"relations\":[{\"created_at\":null,\"to\":1,\"type\":\"blocks\"}]") } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    std::fs::write(e.dir.join(".tk/tickets.jsonl"), t).unwrap();
+    let o = e.run(&["check"]);
+    assert_eq!(o.code, 1);
+    assert!(o.out.contains("Tickets wait on each other forever: C waits for C, which blocks its parent P."), "{}", o.out);
+    assert!(o.err.contains("1 problems need a person's choice; see the lines above."), "{}", o.err);
+}
+
+#[test]
+fn a_done_ticket_cannot_gain_unfinished_blockers() {
+    let e = Env::new();
+    e.ok(&["add", "Fence", "--code", "A"]);
+    e.ok(&["add", "Gate", "--code", "B"]);
+    e.ok(&["done", "B"]);
+    let err = e.fails(&["block", "A", "B"]);
+    assert_eq!(err.trim(), "B is done, so it cannot wait for A now. Run tk reopen B first if it needs A.");
+    // Nor through a blocked parent.
+    e.ok(&["add", "Yard", "--code", "Y", "--blocked-by", "A"]);
+    assert!(e.fails(&["edit", "B", "--parent", "Y"]).contains("B is done, so it cannot wait for A now."));
+    // A finished blocker is fine.
+    e.ok(&["done", "A"]);
+    e.ok(&["block", "A", "B"]);
+    e.ok(&["check"]);
+}
+
+#[test]
+fn a_parent_is_finished_only_after_its_sub_tickets() {
+    let e = Env::new();
+    e.ok(&["add", "Coop", "--code", "G"]);
+    e.ok(&["add", "Perches", "--code", "H", "--parent", "G"]);
+    let err = e.fails(&["done", "G"]);
+    assert_eq!(err.trim(), "G has 1 open sub-ticket: H. Finish or cancel it first (tk tree G).");
+    // Cancelling the parent is still allowed, with a note.
+    let o = e.run(&["cancel", "G"]);
+    assert_eq!(o.code, 0);
+    assert!(o.err.contains("G still has 1 open sub-ticket. Run tk tree G."), "{}", o.err);
+    e.ok(&["reopen", "G"]);
+    e.ok(&["cancel", "H"]);
+    e.ok(&["done", "G"]);
+    // A done parent takes no new open sub-ticket.
+    let err = e.fails(&["add", "Nest boxes", "--parent", "G"]);
+    assert_eq!(err.trim(), "G is done, so it cannot take an open sub-ticket. Run tk reopen G first, or pick another parent.");
+    e.ok(&["add", "Nest boxes", "--code", "N"]);
+    assert!(e.fails(&["edit", "N", "--parent", "G"]).contains("G is done"));
+    // Reopening a sub-ticket of a done parent says so, and tk check reports it.
+    let o = e.run(&["reopen", "H"]);
+    assert!(o.err.contains("Its parent G is done. Run tk reopen G if it is no longer finished."), "{}", o.err);
+    let o = e.run(&["check"]);
+    assert!(o.out.contains("G is done, but its sub-ticket H is open. Run tk reopen G, or finish or cancel H."), "{}", o.out);
+}
+
+#[test]
+fn moving_a_ticket_in_progress_under_a_blocked_parent_warns() {
+    let e = Env::new();
+    e.ok(&["add", "Dig", "--code", "K"]);
+    e.ok(&["add", "Pond", "--code", "L", "--blocked-by", "K"]);
+    e.ok(&["add", "Ducks", "--code", "J"]);
+    e.ok(&["start", "J"]);
+    let o = e.run(&["edit", "J", "--parent", "L"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.err.contains("J is already in progress. Stop work on it until K is done."), "{}", o.err);
+    // Later edits that add no blocker say nothing.
+    assert!(e.run(&["edit", "J", "--title", "Ducklings"]).err.is_empty());
+}
+
+#[test]
+fn an_agent_cannot_close_a_persons_ticket() {
+    let e = Env::new();
+    e.ok(&["add", "Shear sheep", "--code", "S", "--assignee", "Sam"]);
+    for cmd in ["done", "cancel"] {
+        let o = e.run_in(&e.dir, &[cmd, "S"], None, &[("TK_AUTHOR", "agent")]);
+        assert_eq!(o.code, 1, "{cmd}");
+        assert!(o.err.contains("S is assigned to Sam, so it is theirs to do."), "{}", o.err);
+    }
+    assert!(e.ok(&["done", "S"]).contains("done"));
+}
+
+#[test]
+fn cancelling_a_blocker_names_the_work_it_releases() {
+    let e = Env::new();
+    e.ok(&["add", "Buy seed", "--code", "E"]);
+    e.ok(&["add", "Sow field", "--code", "F", "--blocked-by", "E"]);
+    let o = e.run(&["cancel", "E"]);
+    assert_eq!(o.code, 0);
+    assert!(o.err.contains("E is cancelled, so F no longer waits for it. If F still needs that work, give it another blocker or cancel it."), "{}", o.err);
+    assert!(codes(&e.ok(&["ready"])).contains(&"F".to_string()));
 }

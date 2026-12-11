@@ -1,4 +1,5 @@
-//! `tk check [--fix]`: broken references, duplicate ids or codes, cycles.
+//! `tk check [--fix]`: broken references, duplicate ids or codes, cycles, and
+//! done tickets whose blockers are unfinished.
 //!
 //! Works on the raw JSONL lines, because duplicates after a git merge cannot
 //! be held in the cache. `--fix`:
@@ -8,7 +9,8 @@
 //!   points references made after it was created at its new number;
 //! - drops relations and parent links to tickets that do not exist.
 //!
-//! Duplicate codes and cycles need a person's choice and are only reported.
+//! Duplicate codes, cycles and work done out of order need a person's choice
+//! and are only reported.
 
 use crate::model::{Graph, Note, Rel, Ticket, STATUSES};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,6 +18,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct Report {
     pub problems: Vec<String>,
     pub fixed: Vec<String>,
+    /// How many of the problems `tk check --fix` repairs.
+    pub fixable: usize,
 }
 
 fn merge_same(mut copies: Vec<Ticket>) -> Ticket {
@@ -47,7 +51,7 @@ fn merge_same(mut copies: Vec<Ticket>) -> Ticket {
 }
 
 pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
-    let mut rep = Report { problems: Vec::new(), fixed: Vec::new() };
+    let mut rep = Report { problems: Vec::new(), fixed: Vec::new(), fixable: 0 };
     let mut changed = false;
 
     // Group lines by id, keeping file order.
@@ -79,6 +83,7 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
                         rep.fixed.push(format!("Merged {} copies of #{id} \"{}\" (edited on two branches).", copies.len(), copies[0].title));
                     } else {
                         rep.problems.push(format!("#{id} \"{}\" appears {} times (edited on two branches).", copies[0].title, copies.len()));
+                        rep.fixable += 1;
                     }
                     merge_same(copies)
                 } else {
@@ -90,6 +95,7 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
             if distinct.len() > 1 {
                 let titles: Vec<String> = distinct.iter().map(|t| format!("\"{}\"", t.title)).collect();
                 rep.problems.push(format!("Duplicate id #{id}: {}.", titles.join(" and ")));
+                rep.fixable += 1;
             }
             tickets.extend(distinct);
             continue;
@@ -186,6 +192,7 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
                     changed = true;
                 } else {
                     rep.problems.push(format!("#{} has parent #{p}, which does not exist.", t.id));
+                    rep.fixable += 1;
                 }
             }
         let tid = t.id;
@@ -203,6 +210,7 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
             for r in &t.relations {
                 if !ids.contains(&r.to) || r.to == tid {
                     rep.problems.push(format!("#{tid} {} #{}, which does not exist.", r.kind, r.to));
+                    rep.fixable += 1;
                 }
             }
         }
@@ -243,6 +251,37 @@ pub fn run(raw: Vec<Ticket>, fix: bool) -> (Report, Option<Vec<Ticket>>) {
                 break;
             }
             cur = g.t.get(&p).and_then(|x| x.parent_id);
+        }
+    }
+
+    // Waiting that never ends through parents: a sub-ticket waits for its parent's blockers,
+    // and a parent for its sub-tickets. Plain blocking cycles were reported above.
+    for t in g.t.values() {
+        if let Some(path) = g.wait_cycle(t.id) {
+            let mut key = path.clone();
+            key.sort();
+            key.dedup();
+            if reported.insert(key) {
+                rep.problems.push(format!(
+                    "Tickets wait on each other forever: {}. Run tk unblock, or tk edit --parent, on one link.",
+                    g.describe_wait(&path)
+                ));
+            }
+        }
+    }
+
+    // Finished work whose blockers or sub-tickets are not: built in the wrong order, or reopened.
+    for t in g.t.values().filter(|t| t.status == "done") {
+        for ch in g.children_of(t.id).iter().filter(|c| crate::model::unfinished(&g.get(**c).status)) {
+            let (n, cn) = (g.name(t.id), g.name(*ch));
+            rep.problems.push(format!("{n} is done, but its sub-ticket {cn} is open. Run tk reopen {n}, or finish or cancel {cn}."));
+        }
+        for b in g.active_blockers(t.id) {
+            let (n, bn) = (g.name(t.id), g.name(b));
+            rep.problems.push(format!(
+                "{n} is done, but its blocker {bn} is {}. Run tk reopen {n}, or tk done {bn} if it is finished.",
+                g.get(b).status
+            ));
         }
     }
 

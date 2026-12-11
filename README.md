@@ -111,7 +111,8 @@ for example for a page left open on a shared screen.
   ticket's panel, which fills in its parent, milestone and kind. The form has title, code,
   parent, milestone, kind, blockers and a brief pre-filled with `tk template`.
 - **Status:** the Status menu in a ticket's panel sets Open, In progress, Done or Cancelled.
-  Starting a blocked ticket is refused, as `tk start` does. Cancelling asks for an optional
+  Starting or finishing a blocked ticket is refused, as `tk start` and `tk done` do, and so
+  is finishing a ticket with open sub-tickets. Cancelling asks for an optional
   reason, saved as a note. Each change offers Undo.
 - **Notes:** add one at the top of the Notes list. Notes from the page are by `human`.
 - **Edit:** the **Edit** button opens the same form with the ticket's fields and blockers.

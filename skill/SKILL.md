@@ -15,10 +15,12 @@ SQLite cache. Every command is one call with no prompts. Ids are `12`, `#12` or 
    If it ends with **Choose:**, nothing separates the first few ready tickets. Ask the user
    which to start, recommending the one it names, unless they told you to carry on without
    asking. If you already have a ticket in progress, finish that first.
-2. `tk start B1` — marks it `doing`. Refused if it is blocked; the error names what to run.
+2. `tk start B1` — marks it `doing`. Refused if it is blocked, or assigned to a person (you
+   cannot start, finish or cancel their tickets); the error names what to run.
 3. Read only what the ticket's **Context budget** names. Do the work.
 4. `tk note B1 "<finding or decision>"` — as you go, short.
-5. `tk done B1 --note -` with the completion report on stdin (see `reports.md`).
+5. `tk done B1 --note -` with the completion report on stdin (see `reports.md`). Refused
+   while a blocker or a sub-ticket is unfinished, so work cannot be closed out of order.
 6. Back to step 1.
 
 Ready means: open, every blocker done or cancelled (its parent's blockers too), and no
@@ -76,12 +78,18 @@ Writing (each prints the resulting one-line ticket):
 | `tk relate B1 B3` | Non-blocking link |
 
 `tk template` prints the brief template. `tk check` reports broken references, duplicate ids
-or codes, and cycles; `tk check --fix` repairs duplicates after a git merge.
+or codes, cycles, tickets that wait on each other through parents, and done tickets whose
+blockers or sub-tickets are unfinished; `tk check --fix` repairs duplicates after a git merge.
+
+A sub-ticket waits for its parent's blockers, and a parent waits for its sub-tickets. So a
+parent never blocks its own sub-ticket, or the reverse: order sub-tickets among themselves.
 
 ## During work
 
 - Found a prerequisite nobody tracked? `tk add` it, then `tk block <new> <current>`, note
   why on the current ticket, and go back to `tk next`.
+- Need what another open ticket will make? `tk block <it> <current>` now. tk only enforces
+  the order of links it has, so an unrecorded dependency can be built out of order.
 - Ticket too big? Split it into sub-tickets with `--parent` (see `recovery.md`).
 - Output is capped: lists show 20 rows (`--limit 0` for all), `show` the latest 5 notes.
   Narrow with filters rather than lifting the cap.

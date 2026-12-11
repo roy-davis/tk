@@ -207,14 +207,14 @@ enum Cmd {
     },
     /// Set doing (refused while blocked, and for an agent on a person's ticket)
     Start { id: String },
-    /// Add the note if given, then set done
+    /// Add the note if given, then set done (refused while blocked or with open sub-tickets)
     Done {
         id: String,
         /// "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
         note: Option<String>,
     },
-    /// Set cancelled
+    /// Set cancelled, and name the tickets that no longer wait for it
     Cancel {
         id: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -228,7 +228,7 @@ enum Cmd {
         #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
         text: Vec<String>,
     },
-    /// <blocker> blocks <blocked>. Refused if it would make a cycle
+    /// <blocker> blocks <blocked>. Refused if tickets would wait on each other, or a done ticket on open work
     Block { blocker: String, blocked: String },
     /// Remove a blocks relation
     Unblock { blocker: String, blocked: String },
@@ -392,12 +392,14 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
         for b in blockers {
             store::insert_rel(c, b, &Rel { to: id, kind: "blocks".into(), created_at: Some(at.clone()) })?;
         }
+        check_structure(c, g, id)?;
         Ok(id)
     })
 }
 
-/// Set a ticket's status. Starting a ticket checks its blockers, as tk start does;
-/// "doing" on a closed ticket reopens it. Setting the status it already has changes nothing.
+/// Set a ticket's status. Starting or finishing a ticket checks its blockers, as tk start
+/// and tk done do; "doing" on a closed ticket reopens it. Setting the status it already has
+/// changes nothing.
 pub fn apply_status(c: &Connection, g: &Graph, id: i64, status: &str) -> Result<()> {
     if !STATUSES.contains(&status) {
         return Err(fail!("Unknown status \"{status}\". Use one of: {}.", STATUSES.join(", ")));
@@ -405,16 +407,137 @@ pub fn apply_status(c: &Connection, g: &Graph, id: i64, status: &str) -> Result<
     if g.get(id).status == status {
         return Ok(());
     }
-    if status == "doing" && !g.active_blockers(id).is_empty() {
+    if (status == "doing" || status == "done") && !g.active_blockers(id).is_empty() {
         return Err(blocked_error(g, id));
     }
+    if status == "done" && g.open_children(id) > 0 {
+        let open: Vec<String> = g.children_of(id).iter().filter(|x| unfinished(&g.get(**x).status)).map(|x| g.name(*x)).collect();
+        let (noun, it) = if open.len() == 1 { ("sub-ticket", "it") } else { ("sub-tickets", "them") };
+        return Err(fail!(
+            "{} has {} open {noun}: {}. Finish or cancel {it} first (tk tree {}).",
+            g.name(id), open.len(), open.join(", "), g.name(id)
+        ));
+    }
     set_status(c, id, status)
+}
+
+/// Refuse an agent's start, done or cancel on a ticket assigned to a person.
+fn refuse_persons_ticket(g: &Graph, id: i64) -> Result<()> {
+    if let Some(a) = &g.get(id).assignee
+        && author() == "agent"
+    {
+        return Err(fail!(
+            "{} is assigned to {a}, so it is theirs to do. Ask them, or run tk edit {} --assignee claude if they hand it to you.",
+            g.name(id), g.name(id)
+        ));
+    }
+    Ok(())
+}
+
+/// Check a ticket that was just created, or whose parent or blockers just changed, against the
+/// graph the change makes. Refuses tickets that would wait on each other forever, a done ticket
+/// that would wait on unfinished work, and an open sub-ticket under a done parent. Returns the
+/// tickets in progress that the change newly blocks.
+fn check_structure(c: &Connection, before: &Graph, id: i64) -> Result<Vec<i64>> {
+    let g = Graph::new(store::load(c)?, &before.prefix);
+    for x in g.subtree(id) {
+        if let Some(path) = g.wait_cycle(x) {
+            return Err(fail!(
+                "Refused: tickets would wait on each other forever: {}. A sub-ticket waits for its parent's blockers, and a parent for its sub-tickets.",
+                g.describe_wait(&path)
+            ));
+        }
+    }
+    let mut busy = Vec::new();
+    for x in g.subtree(id) {
+        let had = if before.t.contains_key(&x) { before.active_blockers(x) } else { Vec::new() };
+        let new: Vec<i64> = g.active_blockers(x).into_iter().filter(|b| !had.contains(b)).collect();
+        if new.is_empty() {
+            continue;
+        }
+        match g.get(x).status.as_str() {
+            "done" => {
+                let (n, b) = (g.name(x), g.name(new[0]));
+                return Err(fail!("{n} is done, so it cannot wait for {b} now. Run tk reopen {n} first if it needs {b}."));
+            }
+            "doing" => busy.push(x),
+            _ => {}
+        }
+    }
+    let t = g.get(id);
+    if let Some(p) = t.parent_id
+        && unfinished(&t.status)
+        && g.get(p).status == "done"
+        && before.t.get(&id).and_then(|b| b.parent_id) != Some(p)
+    {
+        let p = g.name(p);
+        return Err(fail!("{p} is done, so it cannot take an open sub-ticket. Run tk reopen {p} first, or pick another parent."));
+    }
+    Ok(busy)
+}
+
+/// The note for tickets in progress that a change has just blocked, or None.
+pub fn in_progress_warning(g: &Graph, busy: &[i64]) -> Option<String> {
+    if busy.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = busy.iter().map(|x| g.name(*x)).collect();
+    let mut blockers: Vec<i64> = Vec::new();
+    for x in busy {
+        for b in g.active_blockers(*x) {
+            if !blockers.contains(&b) {
+                blockers.push(b);
+            }
+        }
+    }
+    let blockers: Vec<String> = blockers.iter().map(|x| g.name(*x)).collect();
+    let (verb, it) = if busy.len() == 1 { ("is", "it") } else { ("are", "them") };
+    Some(format!("{} {verb} already in progress. Stop work on {it} until {} is done.", names.join(", "), blockers.join(", ")))
+}
+
+/// After reopening a ticket: the note naming finished or started work that depends on it,
+/// and a parent that is still done.
+pub fn reopen_warning(g: &Graph, id: i64) -> Option<String> {
+    let mut parts = Vec::new();
+    let built: Vec<i64> = g.blocked_by_this(id).iter().copied().filter(|x| matches!(g.get(*x).status.as_str(), "done" | "doing")).collect();
+    if !built.is_empty() {
+        let list: Vec<String> = built.iter().map(|x| format!("{} ({})", g.name(*x), g.get(*x).status)).collect();
+        let names: Vec<String> = built.iter().map(|x| g.name(*x)).collect();
+        let (verb, it, holds) = if built.len() == 1 { ("depends", names[0].clone(), "still holds") } else { ("depend", "they".to_string(), "still hold") };
+        parts.push(format!(
+            "{} is open again, but {} {verb} on it. Check {it} {holds}, or run tk reopen {}.",
+            g.name(id), list.join(", "), names.join(", ")
+        ));
+    }
+    if let Some(p) = g.get(id).parent_id.filter(|p| g.get(*p).status == "done") {
+        let p = g.name(p);
+        parts.push(format!("Its parent {p} is done. Run tk reopen {p} if it is no longer finished."));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// After cancelling a ticket: the note naming unfinished work that no longer waits for it.
+pub fn cancel_warning(g: &Graph, id: i64) -> Option<String> {
+    let freed: Vec<String> = g.blocked_by_this(id).iter().filter(|x| unfinished(&g.get(**x).status)).map(|x| g.name(*x)).collect();
+    if freed.is_empty() {
+        return None;
+    }
+    let (verb, they, need, them) = if freed.len() == 1 {
+        ("waits", freed[0].clone(), "needs", "it")
+    } else {
+        ("wait", "they".to_string(), "need", "them")
+    };
+    Some(format!(
+        "{} is cancelled, so {} no longer {verb} for it. If {they} still {need} that work, give {them} another blocker or cancel {them}.",
+        g.name(id), freed.join(", ")
+    ))
 }
 
 /// The note to show after closing a ticket that still has open sub-tickets.
 pub fn open_children_warning(g: &Graph, id: i64) -> Option<String> {
     let n = g.open_children(id);
-    (n > 0 && !unfinished(&g.get(id).status)).then(|| format!("{} still has {n} open sub-tickets. Run tk tree {}.", g.name(id), g.name(id)))
+    let noun = if n == 1 { "sub-ticket" } else { "sub-tickets" };
+    (n > 0 && !unfinished(&g.get(id).status)).then(|| format!("{} still has {n} open {noun}. Run tk tree {}.", g.name(id), g.name(id)))
 }
 
 /// Changes for `tk edit` and the page's Edit form. None leaves a field alone; Some("") clears an
@@ -433,14 +556,16 @@ pub struct TicketEdit {
     pub blocked_by: Option<Vec<String>>,
 }
 
-/// Apply a TicketEdit in one write transaction. Returns whether anything changed.
-pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, Graph, bool)> {
+/// Apply a TicketEdit in one write transaction. Returns whether anything changed, and the
+/// tickets in progress that a new parent or blocker has just blocked.
+pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, Graph, bool, Vec<i64>)> {
     let priority = match &e.priority {
         Some(p) => Some(model::normalise_priority(Some(p.clone()))?),
         None => None,
     };
     let mut changed = false;
-    let (id, g) = s.write(|c, g| {
+    let mut structural = false;
+    let ((id, busy), g) = s.write(|c, g| {
         let id = g.resolve(raw_id)?;
         let t = g.get(id).clone();
         let mut set = |col: &str, old: Option<&str>, v: Option<String>| -> Result<()> {
@@ -502,6 +627,7 @@ pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, 
             if pid != t.parent_id {
                 c.execute("UPDATE tickets SET parent_id=?1 WHERE id=?2", params![pid, id])?;
                 changed = true;
+                structural = true;
             }
         }
         if let Some(list) = &e.blocked_by {
@@ -519,6 +645,7 @@ pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, 
             for b in have.iter().filter(|b| !want.contains(b)) {
                 c.execute("DELETE FROM relations WHERE from_id=?1 AND to_id=?2 AND type='blocks'", params![b, id])?;
                 changed = true;
+                structural = true;
             }
             for b in want.iter().filter(|b| !have.contains(b)) {
                 if let Some(path) = g.blocks_path(id, *b) {
@@ -528,14 +655,16 @@ pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, 
                 }
                 store::insert_rel(c, *b, &Rel { to: id, kind: "blocks".into(), created_at: Some(now()) })?;
                 changed = true;
+                structural = true;
             }
         }
+        let busy = if structural { check_structure(c, g, id)? } else { Vec::new() };
         if changed {
             c.execute("UPDATE tickets SET updated_at=?1 WHERE id=?2", params![now(), id])?;
         }
-        Ok(id)
+        Ok((id, busy))
     })?;
-    Ok((id, g, changed))
+    Ok((id, g, changed, busy))
 }
 
 /// The warning for a brief without the lines an agent needs, or None.
@@ -874,11 +1003,14 @@ fn run(cmd: Cmd) -> Result<()> {
             };
             let mut s = Store::open()?;
             let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, priority, body, blocked_by: None };
-            let (id, g, changed) = edit_ticket(&mut s, &id, &e)?;
+            let (id, g, changed, busy) = edit_ticket(&mut s, &id, &e)?;
             if !changed {
                 return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee, --priority or --body."));
             }
             println!("{}", render::line(&g, id));
+            if let Some(w) = in_progress_warning(&g, &busy) {
+                eprintln!("Note: {w}");
+            }
             Ok(())
         }
         Cmd::Start { id } => {
@@ -889,14 +1021,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 if t.status == "done" || t.status == "cancelled" {
                     return Err(fail!("{} is {}. Run tk reopen {} first.", g.name(id), t.status, g.name(id)));
                 }
-                if let Some(a) = &t.assignee
-                    && author() == "agent"
-                {
-                    return Err(fail!(
-                        "{} is assigned to {a}, so it is theirs to do. Ask them, or run tk edit {} --assignee claude if they hand it to you.",
-                        g.name(id), g.name(id)
-                    ));
-                }
+                refuse_persons_ticket(g, id)?;
                 apply_status(c, g, id, "doing")?;
                 Ok(id)
             })?;
@@ -913,6 +1038,9 @@ fn run(cmd: Cmd) -> Result<()> {
                 Ok(id)
             })?;
             println!("{}", render::line(&g, id));
+            if let Some(w) = reopen_warning(&g, id) {
+                eprintln!("Note: {w}");
+            }
             Ok(())
         }
         Cmd::Note { id, text } => {
@@ -928,7 +1056,7 @@ fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::Block { blocker, blocked } => {
             let mut s = Store::open()?;
-            let (id, g) = s.write(|c, g| {
+            let ((id, busy), g) = s.write(|c, g| {
                 let a = g.resolve(&blocker)?;
                 let b = g.resolve(&blocked)?;
                 if a == b {
@@ -943,9 +1071,12 @@ fn run(cmd: Cmd) -> Result<()> {
                     ));
                 }
                 store::insert_rel(c, a, &Rel { to: b, kind: "blocks".into(), created_at: Some(now()) })?;
-                Ok(b)
+                Ok((b, check_structure(c, g, b)?))
             })?;
             println!("{}", render::line(&g, id));
+            if let Some(w) = in_progress_warning(&g, &busy) {
+                eprintln!("Note: {w}");
+            }
             Ok(())
         }
         Cmd::Unblock { blocker, blocked } => {
@@ -1013,10 +1144,16 @@ fn run(cmd: Cmd) -> Result<()> {
                 for p in &rep.problems {
                     println!("{p}");
                 }
-                if fix {
-                    Err(fail!("{} problems need a person's choice; see the lines above.", rep.problems.len()))
+                let n = rep.problems.len();
+                if fix || rep.fixable == 0 {
+                    Err(fail!("{n} problems need a person's choice; see the lines above."))
+                } else if rep.fixable == n {
+                    Err(fail!("{n} problems. Run tk check --fix to repair duplicates and broken references."))
                 } else {
-                    Err(fail!("{} problems. Run tk check --fix to repair duplicates and broken references.", rep.problems.len()))
+                    Err(fail!(
+                        "{n} problems. Run tk check --fix to repair the {} duplicates and broken references; the rest need a person's choice.",
+                        rep.fixable
+                    ))
                 }
             }
         }
@@ -1058,14 +1195,15 @@ fn close(id: &str, note: Option<String>, status: &str) -> Result<()> {
     let mut s = Store::open()?;
     let (id, g) = s.write(|c, g| {
         let id = g.resolve(id)?;
+        refuse_persons_ticket(g, id)?;
         if let Some(n) = &note {
             add_note(c, id, n, &now())?;
         }
-        set_status(c, id, status)?;
+        apply_status(c, g, id, status)?;
         Ok(id)
     })?;
     println!("{}", render::line(&g, id));
-    if let Some(w) = open_children_warning(&g, id) {
+    for w in [open_children_warning(&g, id), (status == "cancelled").then(|| cancel_warning(&g, id)).flatten()].into_iter().flatten() {
         eprintln!("Note: {w}");
     }
     Ok(())

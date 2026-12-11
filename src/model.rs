@@ -243,7 +243,7 @@ impl Graph {
     }
 
     pub fn is_blocked(&self, id: i64) -> bool {
-        self.get(id).status == "open" && !self.active_blockers(id).is_empty()
+        unfinished(&self.get(id).status) && !self.active_blockers(id).is_empty()
     }
 
     pub fn is_ready(&self, id: i64) -> bool {
@@ -361,6 +361,94 @@ impl Graph {
     }
 
     /// Shortest path along `blocks` edges from `from` to `to`.
+    /// The ticket and all its sub-tickets, at any depth.
+    pub fn subtree(&self, id: i64) -> Vec<i64> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(x) = stack.pop() {
+            if out.contains(&x) {
+                continue;
+            }
+            out.push(x);
+            stack.extend(self.children_of(x).iter().copied());
+        }
+        out.sort();
+        out
+    }
+
+    /// What a ticket waits for, whatever their status: its blockers, its ancestors'
+    /// blockers (a sub-ticket of a blocked parent is blocked), and its sub-tickets.
+    fn waits_for(&self, id: i64) -> Vec<i64> {
+        let mut out: Vec<i64> = self.children_of(id).to_vec();
+        let mut seen = HashSet::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if !seen.insert(c) {
+                break;
+            }
+            out.extend(self.blockers_of(c).iter().copied());
+            cur = self.t.get(&c).and_then(|t| t.parent_id);
+        }
+        out
+    }
+
+    /// A chain of waiting that leads from the ticket back to itself, such as [C, X, C]:
+    /// tickets on it can never all become ready.
+    pub fn wait_cycle(&self, id: i64) -> Option<Vec<i64>> {
+        let mut prev: HashMap<i64, i64> = HashMap::new();
+        let mut q = VecDeque::from([id]);
+        let mut seen = HashSet::new();
+        while let Some(n) = q.pop_front() {
+            for nx in self.waits_for(n) {
+                if nx == id {
+                    let mut path = vec![id, n];
+                    let mut c = n;
+                    while let Some(p) = prev.get(&c) {
+                        path.push(*p);
+                        c = *p;
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                if self.t.contains_key(&nx) && seen.insert(nx) {
+                    prev.insert(nx, n);
+                    q.push_back(nx);
+                }
+            }
+        }
+        None
+    }
+
+    /// A wait_cycle path in words, one link at a time: "D waits for X, which blocks its parent Q;
+    /// X waits for D, which blocks it."
+    pub fn describe_wait(&self, path: &[i64]) -> String {
+        let links: Vec<String> = path
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (an, bn) = (self.name(a), self.name(b));
+                if self.blockers_of(a).contains(&b) {
+                    return format!("{an} waits for {bn}, which blocks it");
+                }
+                if self.children_of(a).contains(&b) {
+                    return format!("{an} waits for its sub-ticket {bn}");
+                }
+                let mut cur = self.t.get(&a).and_then(|t| t.parent_id);
+                let mut first = true;
+                while let Some(p) = cur {
+                    if self.blockers_of(p).contains(&b) {
+                        let whose = if first { "its parent" } else { "its ancestor" };
+                        return format!("{an} waits for {bn}, which blocks {whose} {}", self.name(p));
+                    }
+                    first = false;
+                    cur = self.t.get(&p).and_then(|t| t.parent_id);
+                }
+                format!("{an} waits for {bn}")
+            })
+            .collect();
+        links.join("; ")
+    }
+
     pub fn blocks_path(&self, from: i64, to: i64) -> Option<Vec<i64>> {
         let mut prev: HashMap<i64, i64> = HashMap::new();
         let mut q = VecDeque::from([from]);
