@@ -220,7 +220,7 @@ fn change_status(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
             let id = g.resolve(raw_id)?;
             let before = g.get(id).status.clone();
             let waiting = g.active_blockers(id);
-            if status == "doing" && before != "doing" && !waiting.is_empty() {
+            if (status == "doing" || status == "done") && before != status && !waiting.is_empty() {
                 let names: Vec<String> = waiting.iter().map(|b| g.name(*b)).collect();
                 return Err(crate::fail!(
                     "{} is waiting for {}. Finish that first, or press Edit and remove it from Blocked by if it is not needed.",
@@ -234,7 +234,18 @@ fn change_status(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
             Ok((id, before))
         })
         .map_err(|e| (400, e.0))?;
-    Ok(json!({ "id": id, "name": g.name(id), "status": g.get(id).status, "before": before, "warning": crate::open_children_warning(&g, id) }))
+    let reopened = !unfinished(&before) && unfinished(&g.get(id).status);
+    let cancelled = g.get(id).status == "cancelled" && before != "cancelled";
+    let warning = [
+        crate::open_children_warning(&g, id),
+        reopened.then(|| crate::reopen_warning(&g, id)).flatten(),
+        cancelled.then(|| crate::cancel_warning(&g, id)).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let warning = (!warning.is_empty()).then(|| warning.join(" "));
+    Ok(json!({ "id": id, "name": g.name(id), "status": g.get(id).status, "before": before, "warning": warning }))
 }
 
 /// POST /api/ticket/<id>/note {body}: a note by the human author.
@@ -271,8 +282,9 @@ fn edit(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
         blocked_by: list(&v, "blocked_by")?,
     };
     let mut s = open_store(dir)?;
-    let (id, g, changed) = crate::edit_ticket(&mut s, raw_id, &e).map_err(|e| (400, e.0))?;
-    Ok(json!({ "id": id, "name": g.name(id), "changed": changed, "warning": e.body.as_deref().and_then(|b| crate::brief_warning(b, &g.name(id))) }))
+    let (id, g, changed, busy) = crate::edit_ticket(&mut s, raw_id, &e).map_err(|e| (400, e.0))?;
+    let brief = e.body.as_deref().and_then(|b| crate::brief_warning(b, &g.name(id)));
+    Ok(json!({ "id": id, "name": g.name(id), "changed": changed, "warning": crate::in_progress_warning(&g, &busy).or(brief) }))
 }
 
 /// POST /api/tickets: the same checks as `tk add`.

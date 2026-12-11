@@ -39,6 +39,8 @@ Load this only when turning a plan, ADR or spec into tickets.
   `tk block A1 B1` afterwards. `tk ready` depends on these being right.
 - Only real ordering constraints. Two slices that touch the same file are not a dependency.
 - Blockers on a parent also hold back its sub-tickets.
+- Never block a parent with its own sub-ticket, or a sub-ticket with its parent: tk refuses
+  it, because they would wait on each other forever. Order the sub-tickets among themselves.
 - `tk block` refuses cycles and names the loop; fix the plan, not the tool.
 - Non-blocking links (shared context, follow-ups) use `tk relate`.
 
