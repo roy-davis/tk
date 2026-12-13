@@ -59,18 +59,18 @@ Reading:
 | --- | --- |
 | `tk context` | Session start summary (the hook already ran it) |
 | `tk next` | Next ready ticket in full, with why, or **Choose:** when it is the user's call |
-| `tk ready [--project p] [--milestone m] [--kind k]` | Ready tickets, one line each |
+| `tk ready [--project p] [--milestone m] [--kind k] [--tag t]` | Ready tickets, one line each |
 | `tk show B1 [--notes all]` | One ticket: body, blockers, sub-tickets, latest 5 notes |
 | `tk tree [B1]` | Parent and sub-ticket hierarchy |
-| `tk list [--status s] [--project p] [--milestone m] [--kind k] [--all]` | Backlog questions |
-| `tk search <text>` | Title, body and notes |
+| `tk list [--status s] [--project p] [--milestone m] [--kind k] [--tag t] [--all]` | Backlog questions |
+| `tk search <text>` | Title, body, notes and tags |
 
 Writing (each prints the resulting one-line ticket):
 
 | Command | Effect |
 | --- | --- |
-| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person; `--priority high` |
-| `tk edit B1 --title ... --body -` | Change only the fields given; `""` clears a field |
+| `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person; `--priority high`; `--tag auth,billing` |
+| `tk edit B1 --title ... --body -` | Change only the fields given; `""` clears a field; `--tag` replaces the tags |
 | `tk start B1` / `tk done B1 [--note -]` | Begin / finish |
 | `tk cancel B1 --note "why"` / `tk reopen B1` | Abandon / reopen |
 | `tk note B1 <text or ->` | Append a note |

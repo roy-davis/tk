@@ -52,6 +52,17 @@ tk ready --assignee Sam     # Sam's ready tickets; --assignee all for everyone's
 tk edit C4 --assignee claude   # hand it back to the agent
 ```
 
+### Tags
+
+Tags group tickets by domain, such as `auth` or `billing`. A ticket can carry several, for a
+change that crosses domains. Tags are lowercase, with no spaces or commas.
+
+```sh
+tk add "Login rate limit" --tag auth,billing
+tk edit B1 --tag auth       # replaces the list; --tag "" clears it
+tk list --tag auth          # also on tk ready and tk next
+```
+
 ![The ticket list filtered to Sam's tickets from the Assignees card](docs/images/people.png)
 
 `tk next`, `tk ready` and `tk context` leave people's tickets out, so agents don't pick them up.
@@ -98,9 +109,17 @@ The page follows the system's light or dark mode.
 The Tickets view lists tickets in status groups (In progress, Ready, Blocked, Open, Done,
 Cancelled), with sub-tickets nested under their parents. A parent from another group is shown
 dimmed for context. Chips on each row show what a ticket is waiting for, sub-ticket progress,
-milestone and kind. The sidebar shows overall progress and progress per milestone; clicking a
-milestone or kind filters the list. The Activity view (`?view=activity`) lists notes, closed
-tickets and new tickets by day. Click any ticket for its brief, relations and notes; links
+milestone, kind and tags. The sidebar shows overall progress and progress per milestone;
+clicking a milestone, kind, tag or assignee filters the list. The Activity view
+(`?tab=activity`) lists notes, closed tickets and new tickets by day.
+
+**Views.** The **Status** button hides statuses, such as Done, and **Group** lists tickets by
+status, milestone or tag. Milestone and tag groups show their progress, counted over the
+tickets the other filters pick, so hiding Done does not change it. **Save as new view** in
+the Views card names the current filters and grouping; choosing a view brings them back, and
+"· edited" marks a change you have not saved. Views are yours alone: they are kept in
+`.tk/views.json`, which `tk init` adds to `.gitignore`. The address always holds the current
+view and filters, so any of them can be bookmarked. Click any ticket for its brief, relations and notes; links
 such as `/#A1` open one ticket directly. Press `/` to search.
 
 The page can also change tickets. It listens on 127.0.0.1 only and refuses requests
@@ -109,7 +128,7 @@ for example for a page left open on a shared screen.
 
 - **Add:** the **New ticket** button (or the `C` key, or `/#new`), or **New sub-ticket** in a
   ticket's panel, which fills in its parent, milestone and kind. The form has title, code,
-  parent, milestone, kind, blockers and a brief pre-filled with `tk template`.
+  parent, milestone, kind, tags, blockers and a brief pre-filled with `tk template`.
 - **Status:** the Status menu in a ticket's panel sets Open, In progress, Done or Cancelled.
   Starting or finishing a blocked ticket is refused, as `tk start` and `tk done` do, and so
   is finishing a ticket with open sub-tickets. Cancelling asks for an optional
@@ -151,6 +170,8 @@ precedence over the one in your home directory.
 - `.tk/tickets.jsonl` — source of truth, committed. One ticket per line, keys sorted.
 - `.tk/tk.db` — SQLite cache (WAL, 5 s busy timeout), gitignored. Rebuilt automatically
   whenever the JSONL's hash changes (pull, checkout, merge, hand edit).
+- `.tk/views.json` — your saved views for the `tk serve` page, gitignored. Personal: never
+  committed, and never shown to agents.
 - `.gitattributes` sets `merge=union` on the JSONL, so two branches that add tickets merge
   as clean text. `tk check --fix` then merges copies of one ticket edited on both branches
   and renumbers the later-created of two tickets that share an id. References made after

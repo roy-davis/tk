@@ -26,6 +26,10 @@ Load this only when turning a plan, ADR or spec into tickets.
   for example `Feed quantities in kg (ADR 0007)`. Pass the code with `--code` as well.
 - Use `--project` and `--milestone` to match the plan's structure (`--milestone M1`).
 - Use `--kind` for one label: `slice`, `decision`, `contract`, `spike`, `chore`.
+- Tags are optional: use `--tag` for the domains a slice touches (`--tag auth`). A structural
+  slice that crosses domains may carry several (`--tag auth,billing`). Reuse the project's
+  existing tags (in `tk list --all --limit 0 --json`, and the Tags card of `tk serve`)
+  rather than inventing near-duplicates.
 - Work only a person can do (drawing assets, creating accounts, signing off) gets
   `--assignee <name>` and blocks the tickets that need it. Agents skip assigned tickets.
 - Leave `--priority` off unless the user says a ticket matters more. Milestone order and
