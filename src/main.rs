@@ -4,6 +4,7 @@ mod check;
 mod model;
 mod render;
 mod store;
+mod views;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -1318,7 +1319,7 @@ fn context(full: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn ensure_line(path: &Path, line: &str) -> Result<bool> {
+pub(crate) fn ensure_line(path: &Path, line: &str) -> Result<bool> {
     let cur = std::fs::read_to_string(path).unwrap_or_default();
     if cur.lines().any(|l| l.trim() == line) {
         return Ok(false);
@@ -1353,6 +1354,7 @@ fn init(prefix: Option<String>, no_claude: bool) -> Result<()> {
     }
     ensure_line(&root.join(".gitignore"), ".tk/tk.db*")?;
     ensure_line(&root.join(".gitignore"), ".tk/*.tmp*")?;
+    ensure_line(&root.join(".gitignore"), ".tk/views.json")?;
     // Union merge keeps both sides' ticket lines, so merges stay clean text;
     // tk check --fix then resolves any duplicate ids.
     ensure_line(&root.join(".gitattributes"), ".tk/tickets.jsonl merge=union")?;

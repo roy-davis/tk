@@ -1315,3 +1315,91 @@ fn serve_refusals_are_read_by_the_client() {
         assert_eq!(code, 403);
     }
 }
+
+#[test]
+fn views_round_trip_and_stay_out_of_git() {
+    let e = Env::new();
+    e.ok(&["add", "Fence", "--code", "F1"]);
+    let jsonl = e.jsonl();
+    let p = Page::open(&e, &[]);
+    let st = p.state();
+    assert_eq!(st["views"], serde_json::json!([]));
+    assert_eq!(st["views_rev"], "");
+    assert!(st["views_error"].is_null());
+    let key = st["project_key"].as_str().unwrap();
+    assert!(key.len() == 12 && key.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
+    let (code, v) = p.post("/api/views", r#"{"rev":"","views":[{"name":"Fieldwork view","statuses":["doing"],"group":"status"}]}"#);
+    assert_eq!(code, 201, "{v}");
+    let rev = v["rev"].as_str().unwrap().to_string();
+    let st = p.state();
+    assert_eq!(st["views"][0]["name"], "Fieldwork view");
+    assert_eq!(st["views"][0]["milestone"], "");
+    assert_eq!(st["views"][0]["statuses"], serde_json::json!(["doing"]));
+    assert_eq!(st["views_rev"], rev);
+    assert!(e.dir.join(".tk/views.json").exists());
+    let gi = std::fs::read_to_string(e.dir.join(".gitignore")).unwrap();
+    assert!(gi.lines().any(|l| l == ".tk/views.json"), "{gi}");
+    assert_eq!(e.jsonl(), jsonl);
+    assert!(!e.ok(&["context"]).contains("Fieldwork view"));
+}
+
+#[test]
+fn views_save_refuses_a_stale_rev() {
+    let e = Env::new();
+    let p = Page::open(&e, &[]);
+    let (code, _) = p.post("/api/views", r#"{"rev":"","views":[{"name":"First"}]}"#);
+    assert_eq!(code, 201);
+    let (code, v) = p.post("/api/views", r#"{"rev":"","views":[{"name":"Second"}]}"#);
+    assert_eq!(code, 409);
+    assert!(v["error"].as_str().unwrap().contains("another tab"), "{v}");
+    assert_eq!(p.state()["views"][0]["name"], "First");
+}
+
+#[test]
+fn views_reject_bad_lists() {
+    let e = Env::new();
+    let p = Page::open(&e, &[]);
+    for bad in [
+        r#"[{"name":"Mine"},{"name":"mine"}]"#,
+        r#"[{"name":"All tickets"}]"#,
+        r#"[{"name":"Weekly","group":"week"}]"#,
+        r#"[{"name":"Later","statuses":["later"]}]"#,
+        r#"[{"name":"  "}]"#,
+    ] {
+        let (code, v) = p.post("/api/views", &format!(r#"{{"rev":"","views":{bad}}}"#));
+        assert_eq!(code, 400, "{bad}: {v}");
+    }
+    assert!(!e.dir.join(".tk/views.json").exists());
+}
+
+#[test]
+fn views_unreadable_file_is_reported_not_overwritten() {
+    let e = Env::new();
+    e.ok(&["add", "Fence", "--code", "F1"]);
+    std::fs::write(e.dir.join(".tk/views.json"), "{not json").unwrap();
+    let p = Page::open(&e, &[]);
+    let st = p.state();
+    assert_eq!(st["tickets"].as_array().unwrap().len(), 1);
+    assert_eq!(st["views"], serde_json::json!([]));
+    assert!(st["views_error"].as_str().unwrap().contains("could not be read"), "{st}");
+    let rev = st["views_rev"].as_str().unwrap();
+    let (code, _) = p.post("/api/views", &format!(r#"{{"rev":"{rev}","views":[{{"name":"New"}}]}}"#));
+    assert_eq!(code, 409);
+    assert_eq!(std::fs::read_to_string(e.dir.join(".tk/views.json")).unwrap(), "{not json");
+}
+
+#[test]
+fn views_are_refused_read_only() {
+    let e = Env::new();
+    let p = Page::open(&e, &["--read-only"]);
+    let h = [("Host", p.host.as_str()), ("Origin", p.origin.as_str()), ("Content-Type", "application/json"), ("X-TK-Token", "")];
+    let (code, _) = post_to(p.port, "/api/views", &h, r#"{"rev":"","views":[]}"#);
+    assert_eq!(code, 405);
+}
+
+#[test]
+fn init_ignores_views_file() {
+    let e = Env::new();
+    let gi = std::fs::read_to_string(e.dir.join(".gitignore")).unwrap();
+    assert!(gi.lines().any(|l| l == ".tk/views.json"), "{gi}");
+}

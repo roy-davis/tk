@@ -145,6 +145,7 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         let result = match path.strip_prefix("/api/ticket/").and_then(|p| p.rsplit_once('/')) {
             _ if path == "/api/tickets" => add_ticket(&ctx.dir, &body),
+            _ if path == "/api/views" => save_views(&ctx.dir, &body),
             Some((id, "status")) => change_status(&ctx.dir, id, &body),
             Some((id, "note")) => add_note(&ctx.dir, id, &body),
             Some((id, "edit")) => edit(&ctx.dir, id, &body),
@@ -295,6 +296,14 @@ fn edit(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
     Ok(json!({ "id": id, "name": g.name(id), "changed": changed, "warning": crate::in_progress_warning(&g, &busy).or(brief) }))
 }
 
+/// POST /api/views {rev, views}: replace the saved views, if rev is still current.
+fn save_views(dir: &Path, raw: &[u8]) -> Reply {
+    let v = parse(raw)?;
+    let rev = text(&v, "rev").unwrap_or_default();
+    let new = crate::views::save(dir, &rev, v.get("views").unwrap_or(&Value::Null))?;
+    Ok(json!({ "rev": new }))
+}
+
 /// POST /api/tickets: the same checks as `tk add`.
 fn add_ticket(dir: &Path, raw: &[u8]) -> Reply {
     let v = parse(raw)?;
@@ -370,8 +379,16 @@ fn first_line(s: &str, max: usize) -> String {
 
 /// Everything the page needs in one response: summary, every ticket without
 /// its body and notes, and the latest activity.
+/// A short key for this project, so the page can keep per-project settings in the browser
+/// even though every project's page shares one address.
+fn project_key(dir: &Path) -> String {
+    let path = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    crate::store::hash(path.to_string_lossy().as_bytes())[..12].to_string()
+}
+
 fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
     let (s, g) = open_graph(dir)?;
+    let views = crate::views::load(dir);
     let mut counts = json!({ "total": g.t.len(), "open": 0, "doing": 0, "done": 0, "cancelled": 0, "ready": 0, "blocked": 0 });
     let mut tickets = Vec::with_capacity(g.t.len());
     let mut activity: Vec<(String, Value)> = Vec::new();
@@ -418,6 +435,10 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
         "version": env!("CARGO_PKG_VERSION"),
         "generated_at": crate::model::now(),
         "problems": s.problems().unwrap_or_default(),
+        "views": views.views,
+        "views_rev": views.rev,
+        "views_error": views.error,
+        "project_key": project_key(dir),
         "counts": counts,
         "tickets": tickets,
         "next_order": next,
