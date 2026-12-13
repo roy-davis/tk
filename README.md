@@ -90,6 +90,7 @@ git worktree add -b tk/b1 ../farm-b1 && cd ../farm-b1
 tk start B1                 # records branch tk/b1
 tk review B1 --note - < report.md
 cd ../farm && git merge --ff-only tk/b1 && tk done B1
+git commit -m "tk: B1 done" -- .tk/tickets.jsonl
 ```
 
 `tk context` lists in-progress and in-review tickets with their branches. The

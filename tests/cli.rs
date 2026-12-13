@@ -1815,3 +1815,11 @@ fn page_undo_can_restore_the_branch() {
     assert_eq!(p.state()["tickets"][0]["branch"], "tk/b1");
     e.in_wt(&wt, &["start", "B1"]); // the builder still holds it
 }
+
+#[test]
+fn help_mentions_review_and_branches() {
+    let e = Env::new();
+    assert!(e.ok(&["list", "--help"]).contains("open, doing and in-review tickets"));
+    assert!(e.ok(&["start", "--help"]).contains("records the worktree's branch"));
+    assert!(e.ok(&["reopen", "--help"]).contains("frees the ticket"));
+}

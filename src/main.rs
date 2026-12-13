@@ -120,7 +120,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Open and doing tickets (--all adds done and cancelled)
+    /// Unfinished tickets: open, doing and in-review tickets (--all adds done and cancelled)
     List {
         /// open, doing, review, done, cancelled, blocked or ready
         #[arg(long)]
@@ -219,7 +219,8 @@ enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         body: Option<String>,
     },
-    /// Set doing (refused while blocked, and for an agent on a person's ticket)
+    /// Set doing (refused while blocked, and for an agent on a person's ticket). In a git worktree
+    /// it records the worktree's branch, and is refused while another branch has the ticket
     Start { id: String },
     /// Add the note if given, then set done (refused while blocked or with open sub-tickets)
     Done {
@@ -241,7 +242,7 @@ enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         note: Option<String>,
     },
-    /// Set open
+    /// Set open, which frees the ticket: any recorded branch is cleared
     Reopen { id: String },
     /// Append a note ("-" reads standard input)
     Note {
