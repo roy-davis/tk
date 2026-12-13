@@ -43,6 +43,14 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .search input { border: 0; outline: 0; background: none; width: 220px; color: var(--ink); }
 .fchip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--chipline); background: var(--chip); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 13px; margin-left: 4px; }
 .fchip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
+.fctl { position: relative; display: inline-flex; gap: 6px; margin-left: 4px; }
+.fbtn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 4px 10px; cursor: pointer; color: var(--ink2); font: inherit; font-size: 13px; }
+.fbtn.on { border-color: var(--ink2); color: var(--ink); }
+.fmenu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.12); min-width: 180px; }
+.fmenu[hidden] { display: none; }
+.fmenu label, .fmenu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; background: none; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13.5px; color: var(--ink); text-align: left; }
+.fmenu label:hover, .fmenu button:hover { background: var(--band); }
+.fmenu button.on { font-weight: 600; }
 
 .newbtn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
 .newbtn:hover { opacity: .88; }
@@ -230,6 +238,7 @@ pre.body { white-space: pre-wrap; word-wrap: break-word; font: 13px/1.55 ui-mono
   <button class="tab on" id="tab-tickets" type="button">Tickets</button>
   <button class="tab" id="tab-activity" type="button">Activity</button>
   <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" placeholder="Search tickets  /" aria-label="Search tickets"></label>
+  <span class="fctl" id="fctl"></span>
   <span id="fchips"></span>
 </div>
 <div id="banner"></div>
@@ -246,8 +255,13 @@ const NS = "http://www.w3.org/2000/svg";
 let S = null, byId = new Map(), openId = null, openStamp = null, tab = "tickets";
 const TOKEN = document.querySelector('meta[name="tk-token"]').content;
 let formOpen = false, formDirty = false;
-const F = { milestone: "", kind: "", assignee: "", tag: "", q: "" };
-const collapsed = new Set(JSON.parse(localStorage.getItem("tk-collapsed") || '["done","cancelled"]'));
+// The page's filters and grouping. A view is the saveable part of F (see viewOf).
+const DEFAULTS = { statuses: [], milestone: "", kind: "", assignee: "", tag: "", q: "", group: "status" };
+const F = { ...DEFAULTS, statuses: [] };
+let viewName = "";            // the chosen saved view; "" is All tickets
+let addressReady = false;     // the address is only written once start() has read it
+let collapsed = new Set(), foldsFor = null;
+let fmenu = "";               // which filter-bar menu is open: "", "status" or "group"
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -291,6 +305,85 @@ function diamond(pct) {
 
 const GROUPS = [["doing", "In progress"], ["ready", "Ready"], ["blocked", "Blocked"], ["open", "Open"], ["done", "Done"], ["cancelled", "Cancelled"]];
 const LANE_NAME = Object.fromEntries(GROUPS);
+const LANES = GROUPS.map(([k]) => k);
+const GROUP_BY = [["status", "Status"], ["milestone", "Milestone"], ["tag", "Tag"]];
+const ADDR_KEYS = ["group", "milestone", "kind", "assignee", "tag", "q"];
+
+// The saveable part of the filters: what a view holds.
+function viewOf(f = F) {
+  return { statuses: LANES.filter((l) => f.statuses.includes(l)), milestone: f.milestone, kind: f.kind, assignee: f.assignee, tag: f.tag, q: f.q, group: f.group };
+}
+// Set the filters from a view; missing keys take their defaults.
+function applyView(v) {
+  const d = { ...DEFAULTS, ...(v || {}) };
+  for (const k of Object.keys(DEFAULTS)) F[k] = k === "statuses" ? LANES.filter((l) => (d.statuses || []).includes(l)) : (d[k] || DEFAULTS[k]);
+  $("q").value = F.q;
+}
+const savedView = (name) => (S?.views || []).find((v) => v.name === name);
+// What the chosen view holds: a saved view, or the defaults for All tickets.
+const baseView = () => viewOf({ ...DEFAULTS, ...(viewName ? savedView(viewName) : {}) });
+
+// The address holds the chosen view plus every setting that differs from it, so any state can
+// be bookmarked and a reload shows the same thing.
+function writeAddress() {
+  if (!addressReady) return;
+  const p = new URLSearchParams(), base = baseView(), cur = viewOf();
+  if (viewName) p.set("view", viewName);
+  if (cur.statuses.join() !== base.statuses.join()) p.set("status", cur.statuses.join(",") || "all");
+  for (const k of ADDR_KEYS) if (cur[k] !== base[k]) p.set(k, cur[k]);
+  if (tab === "activity") p.set("tab", "activity");
+  const qs = p.toString().replace(/%2C/g, ","), url = (qs ? "?" + qs : location.pathname) + location.hash;
+  if (url !== location.search + location.hash) history.replaceState(null, "", url);
+}
+function readAddress() {
+  const p = new URLSearchParams(location.search), overrides = {};
+  let view = p.get("view") || "", t = p.get("tab") === "activity" ? "activity" : "tickets";
+  // Old links: ?view=activity opened the Activity tab.
+  if (view === "activity" && !savedView("activity")) { view = ""; t = "activity"; }
+  if (p.has("status")) overrides.statuses = p.get("status") === "all" ? [] : p.get("status").split(",").filter((l) => LANES.includes(l));
+  for (const k of ADDR_KEYS) if (p.has(k)) overrides[k] = p.get(k);
+  if (overrides.group && !GROUP_BY.some(([g]) => g === overrides.group)) delete overrides.group;
+  return { view, overrides, tab: t };
+}
+
+// Folded groups are kept in the browser, per project, view and grouping.
+const foldKey = () => `tk-folds:${S.project_key}:${viewName || "*"}:${F.group}`;
+function loadFolds() {
+  const k = foldKey();
+  if (k === foldsFor) return;
+  foldsFor = k;
+  const raw = localStorage.getItem(k);
+  collapsed = new Set(raw ? JSON.parse(raw) : F.group === "status" ? ["done", "cancelled"] : []);
+}
+function toggleFold(key) {
+  collapsed.has(key) ? collapsed.delete(key) : collapsed.add(key);
+  localStorage.setItem(foldKey(), JSON.stringify([...collapsed]));
+  renderList();
+}
+
+// The Status and Group controls in the filter bar.
+function renderControls() {
+  const shown = F.statuses.length ? F.statuses : LANES;
+  const status = el("span", { style: "position:relative" },
+    el("button", { class: "fbtn" + (F.statuses.length ? " on" : ""), type: "button", "aria-haspopup": "true", "aria-expanded": String(fmenu === "status"),
+      onclick: () => { fmenu = fmenu === "status" ? "" : "status"; renderControls(); } }, F.statuses.length ? `Status: ${shown.length} of ${LANES.length}` : "Status"),
+    el("div", { class: "fmenu", hidden: fmenu !== "status" }, GROUPS.map(([k, label]) => {
+      const box = el("input", { type: "checkbox", checked: shown.includes(k), disabled: shown.length === 1 && shown.includes(k) });
+      box.addEventListener("change", () => {
+        const next = box.checked ? [...shown, k] : shown.filter((x) => x !== k);
+        F.statuses = next.length === LANES.length ? [] : LANES.filter((l) => next.includes(l));
+        render();
+      });
+      return el("label", {}, box, glyph(k, 14), label);
+    })));
+  const groupLabel = Object.fromEntries(GROUP_BY)[F.group];
+  const group = el("span", { style: "position:relative" },
+    el("button", { class: "fbtn" + (F.group !== "status" ? " on" : ""), type: "button", "aria-haspopup": "true", "aria-expanded": String(fmenu === "group"),
+      onclick: () => { fmenu = fmenu === "group" ? "" : "group"; renderControls(); } }, `Group: ${groupLabel}`),
+    el("div", { class: "fmenu", hidden: fmenu !== "group" }, GROUP_BY.map(([g, label]) =>
+      el("button", { type: "button", class: F.group === g ? "on" : "", onclick: () => { F.group = g; fmenu = ""; render(); } }, label))));
+  $("fctl").replaceChildren(status, group);
+}
 // "open" here means open but neither ready nor blocked: a parent with open sub-tickets.
 function lane(t) {
   if (t.status !== "open") return t.status;
@@ -330,9 +423,11 @@ function render() {
   $("new").hidden = !S.edit;
   $("tab-tickets").className = "tab" + (tab === "tickets" ? " on" : "");
   $("tab-activity").className = "tab" + (tab === "activity" ? " on" : "");
+  renderControls();
   renderChips();
   if (tab === "tickets") renderList(); else renderActivity();
   renderSide();
+  writeAddress();
 }
 
 function renderChips() {
@@ -340,12 +435,15 @@ function renderChips() {
   if (F.milestone) chips.push(["milestone", F.milestone === "—" ? "No milestone" : "Milestone " + F.milestone]);
   if (F.kind) chips.push(["kind", "Kind " + F.kind]);
   if (F.tag) chips.push(["tag", "Tag " + F.tag]);
+  if (F.statuses.length) chips.push(["statuses", "Hiding: " + LANES.filter((l) => !F.statuses.includes(l)).map((l) => LANE_NAME[l]).join(", ")]);
   if (F.assignee) chips.push(["assignee", "For " + F.assignee]);
   $("fchips").replaceChildren(...chips.map(([k, label]) => el("span", { class: "fchip" }, label,
-    el("button", { type: "button", "aria-label": "Remove filter", onclick: () => { F[k] = ""; render(); } }, "×"))));
+    el("button", { type: "button", "aria-label": "Remove filter", onclick: () => { F[k] = k === "statuses" ? [] : ""; render(); } }, "×"))));
 }
 
-function matches(t) {
+// The Statuses filter applies to the ticket list only; Activity and header progress ignore it.
+const matches = (t) => matchesIgnoringStatus(t) && (!F.statuses.length || F.statuses.includes(lane(t)));
+function matchesIgnoringStatus(t) {
   if (F.milestone && (t.milestone || "—") !== F.milestone) return false;
   if (F.kind && t.kind !== F.kind) return false;
   if (F.tag && !(t.tags || []).includes(F.tag)) return false;
@@ -426,6 +524,7 @@ function groupRows(members) {
 }
 
 function renderList() {
+  loadFolds();
   const ts = S.tickets.filter(matches);
   const groups = GROUPS.map(([key, label]) => {
     const members = ts.filter((t) => lane(t) === key);
@@ -443,9 +542,7 @@ function renderList() {
   const kept = new Map([...document.querySelectorAll("main.groups .group")].map((g) => [g.dataset.key, g.querySelector(".rows").scrollTop]));
   $("main").className = "groups";
   $("main").replaceChildren(...groups.map(([key, label, members]) => { const rows = groupRows(members); return el("section", { class: "group" + (collapsed.has(key) ? " closed" : ""), "data-key": key },
-    el("button", { class: "ghead", type: "button", "aria-expanded": String(!collapsed.has(key)), onclick: () => {
-        collapsed.has(key) ? collapsed.delete(key) : collapsed.add(key);
-        localStorage.setItem("tk-collapsed", JSON.stringify([...collapsed])); renderList(); } },
+    el("button", { class: "ghead", type: "button", "aria-expanded": String(!collapsed.has(key)), onclick: () => toggleFold(key) },
       el("span", { class: "chev" }, svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]])), glyph(key), el("span", { class: "gname" }, label), el("span", { class: "gcount" }, members.length)),
     el("div", { class: "rows" }, rows)); }));
   layoutGroups(kept);
@@ -566,7 +663,7 @@ function renderActivity() {
   const items = [];
   for (const a of S.activity) {
     const t = byId.get(a.ticket);
-    if (t && !matches(t)) continue;
+    if (t && !matchesIgnoringStatus(t)) continue;
     const last = items[items.length - 1];
     if (a.type === "created" && last && last.type === "created" && Math.abs(Date.parse(last.at) - Date.parse(a.at)) < 600000) (last.group ||= [last.ticket]).push(a.ticket);
     else items.push({ ...a });
@@ -957,6 +1054,7 @@ function panelBusy() {
 }
 
 $("scrim").addEventListener("click", closePeek);
+document.addEventListener("pointerdown", (e) => { if (fmenu && !$("fctl").contains(e.target)) { fmenu = ""; renderControls(); } });
 // Clicking anywhere else closes the status menu.
 document.addEventListener("pointerdown", (e) => {
   const menu = document.querySelector(".peek .menu"), btn = document.querySelector(".peek .stbtn");
@@ -971,14 +1069,21 @@ document.addEventListener("keydown", (e) => {
 });
 $("new").addEventListener("click", () => openForm());
 $("q").addEventListener("input", (e) => { F.q = e.target.value.trim(); render(); });
-function setTab(t) { tab = t; history.replaceState(null, "", (t === "activity" ? "?view=activity" : location.pathname) + location.hash); render(); }
+function setTab(t) { tab = t; render(); }
 $("tab-tickets").addEventListener("click", () => setTab("tickets"));
 $("tab-activity").addEventListener("click", () => setTab("activity"));
 
 // Open the ticket named in the address, as in /#A1 or /#12.
 async function start() {
-  if (new URLSearchParams(location.search).get("view") === "activity") tab = "activity";
   await load();
+  if (S) {
+    const a = readAddress();
+    viewName = a.view && savedView(a.view) ? a.view : "";
+    applyView({ ...baseView(), ...a.overrides });
+    tab = a.tab;
+    addressReady = true;
+    render();
+  }
   const want = decodeURIComponent(location.hash.slice(1));
   if (want === "new" && S?.edit) { openForm(); return; }
   if (want && S) {
