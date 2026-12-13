@@ -109,6 +109,15 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
     }
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or("");
+    // Read a POST's body before any check can refuse it: closing a socket with unread data
+    // resets the connection, and the client would lose the refusal.
+    let mut body = Vec::new();
+    if method == "POST"
+        && let Some(len) = length.filter(|l| *l <= MAX_BODY)
+    {
+        body = vec![0u8; len];
+        reader.read_exact(&mut body)?;
+    }
     let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/").to_string();
     let port = ctx.port;
 
@@ -134,8 +143,6 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         if len > MAX_BODY {
             return send_json(stream, 413, json!({ "error": "The ticket is larger than 256 KB. Shorten the brief." }));
         }
-        let mut body = vec![0u8; len];
-        reader.read_exact(&mut body)?;
         let result = match path.strip_prefix("/api/ticket/").and_then(|p| p.rsplit_once('/')) {
             _ if path == "/api/tickets" => add_ticket(&ctx.dir, &body),
             Some((id, "status")) => change_status(&ctx.dir, id, &body),

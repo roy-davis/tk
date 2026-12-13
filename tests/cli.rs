@@ -1301,3 +1301,17 @@ fn serve_reads_and_writes_tags() {
     assert_eq!(code, 400);
     assert!(v["error"].as_str().unwrap().contains("must not contain spaces"), "{v}");
 }
+
+#[test]
+fn serve_refusals_are_read_by_the_client() {
+    // A refused POST still gets its answer: the server reads the body before closing, so the
+    // client does not see a connection reset.
+    let e = Env::new();
+    let p = Page::open(&e, &[]);
+    let big = format!(r#"{{"title":"{}"}}"#, "x".repeat(200 * 1024));
+    for _ in 0..20 {
+        let h = [("Host", p.host.as_str()), ("Origin", "http://evil.example"), ("Content-Type", "application/json"), ("X-TK-Token", p.token.as_str())];
+        let (code, _) = post_to(p.port, "/api/tickets", &h, &big);
+        assert_eq!(code, 403);
+    }
+}
