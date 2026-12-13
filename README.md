@@ -70,6 +70,32 @@ tk list --tag auth          # also on tk ready and tk next
 agent's `tk start` on one is refused. In one-line output they show as `[for Sam]`. The
 assignee is left out of `tickets.jsonl` for Claude's tickets, so existing lines don't change.
 
+### Parallel work
+
+Several agents can build tickets at once, each in its own git worktree:
+
+- **One set of tickets.** Inside a linked worktree, tk uses the main checkout's `.tk/`, so
+  every worktree and `tk serve` see the same tickets live. The worktree's own copy of
+  `tickets.jsonl` is never written, so branches never change it and merges never conflict
+  on it. `tk context` says when tickets are shared this way.
+- **One builder per ticket.** `tk start` in a worktree records the worktree's branch. A
+  start from another branch is refused and names the branch that has the ticket. Run
+  `tk reopen` to free a ticket nobody is working on.
+- **In review.** `tk review B1 --note -` marks a ticket built and waiting to be merged.
+  Tickets that depend on it stay blocked until `tk done`, which means merged into main.
+  `tk start` from the same branch sends it back to in progress.
+
+```sh
+git worktree add -b tk/b1 ../farm-b1 && cd ../farm-b1
+tk start B1                 # records branch tk/b1
+tk review B1 --note - < report.md
+cd ../farm && git merge --ff-only tk/b1 && tk done B1
+```
+
+`tk context` lists in-progress and in-review tickets with their branches. The
+`/deliver-ticket` skill runs this loop: it offers a batch of ready tickets, starts a builder
+per ticket, reviews the branches and, once you confirm, merges them one at a time.
+
 ### Which ticket is next
 
 Blockers decide what can start. Among the ready tickets, `tk next` and `tk ready` put first:
@@ -106,8 +132,8 @@ The page follows the system's light or dark mode.
 
 ![The ticket list in dark mode](docs/images/tickets-dark.png)
 
-The Tickets view lists tickets in status groups (In progress, Ready, Blocked, Open, Done,
-Cancelled), with sub-tickets nested under their parents. A parent from another group is shown
+The Tickets view lists tickets in status groups (In progress, In review, Ready, Blocked,
+Open, Done, Cancelled), with sub-tickets nested under their parents. A parent from another group is shown
 dimmed for context. Chips on each row show what a ticket is waiting for, sub-ticket progress,
 milestone, kind and tags. The sidebar shows overall progress and progress per milestone;
 clicking a milestone, kind, tag or assignee filters the list. The Activity view
@@ -129,7 +155,8 @@ for example for a page left open on a shared screen.
 - **Add:** the **New ticket** button (or the `C` key, or `/#new`), or **New sub-ticket** in a
   ticket's panel, which fills in its parent, milestone and kind. The form has title, code,
   parent, milestone, kind, tags, blockers and a brief pre-filled with `tk template`.
-- **Status:** the Status menu in a ticket's panel sets Open, In progress, Done or Cancelled.
+- **Status:** the Status menu in a ticket's panel sets Open, In progress, In review, Done or
+  Cancelled. The panel shows the branch a ticket is built on.
   Starting or finishing a blocked ticket is refused, as `tk start` and `tk done` do, and so
   is finishing a ticket with open sub-tickets. Cancelling asks for an optional
   reason, saved as a note. Each change offers Undo.

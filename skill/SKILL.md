@@ -21,7 +21,20 @@ SQLite cache. Every command is one call with no prompts. Ids are `12`, `#12` or 
 4. `tk note B1 "<finding or decision>"` — as you go, short.
 5. `tk done B1 --note -` with the completion report on stdin (see `reports.md`). Refused
    while a blocker or a sub-ticket is unfinished, so work cannot be closed out of order.
+   Working on a branch that someone merges later? Use `tk review B1 --note -` instead: done
+   means merged.
 6. Back to step 1.
+
+When the user asks what's next and two or more tickets are ready, say how many could run in
+parallel and that `/deliver-ticket` can run them, each in its own worktree.
+
+## In a worktree
+
+- tk uses the main checkout's tickets (`tk context` says so). Never edit `.tk/` on a branch.
+- Start your own ticket from inside your worktree: `tk start B1` records your branch. If it
+  is refused because another branch has it, stop and report; do not reopen it.
+- Note as you go, and finish with `tk review B1 --note -`, not `tk done`. Done is for
+  whoever merges your branch.
 
 Ready means: open, every blocker done or cancelled (its parent's blockers too), and no
 open sub-tickets. A parent with open sub-tickets is a container; work its sub-tickets.
@@ -72,6 +85,7 @@ Writing (each prints the resulting one-line ticket):
 | `tk add "<title>" --code B6 --parent B1 --blocked-by A1,B2 --body -` | New ticket; body from stdin; `--assignee Sam` for a person; `--priority high`; `--tag auth,billing` |
 | `tk edit B1 --title ... --body -` | Change only the fields given; `""` clears a field; `--tag` replaces the tags |
 | `tk start B1` / `tk done B1 [--note -]` | Begin / finish |
+| `tk review B1 [--note -]` | Built, waiting to be merged (from in progress only) |
 | `tk cancel B1 --note "why"` / `tk reopen B1` | Abandon / reopen |
 | `tk note B1 <text or ->` | Append a note |
 | `tk block A1 B1` / `tk unblock A1 B1` | A1 blocks B1 / remove it |
