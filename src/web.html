@@ -426,9 +426,13 @@ async function load() {
     if (!r.ok) throw new Error(j.error || r.statusText);
     S = j; byId = new Map(S.tickets.map((t) => [t.id, t]));
     kindIndex = new Map([...new Set(S.tickets.map((t) => t.kind).filter(Boolean))].sort().map((k, i) => [k, i]));
+    // The first load that succeeds reads the address, even if earlier ones failed.
+    const first = !addressReady;
+    if (first) adoptAddress();
     render();
     $("dot").className = "dot"; $("updated").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    if (openId !== null && byId.get(openId)?.updated_at !== openStamp) openTicket(openId, true);
+    if (first) openFromHash();
+    else if (openId !== null && byId.get(openId)?.updated_at !== openStamp) openTicket(openId, true);
   } catch (e) { $("dot").className = "dot off"; $("updated").textContent = "Not updating: " + e.message; }
 }
 
@@ -1208,29 +1212,28 @@ $("tab-tickets").addEventListener("click", () => setTab("tickets"));
 $("tab-activity").addEventListener("click", () => setTab("activity"));
 
 // Open the ticket named in the address, as in /#A1 or /#12.
-async function start() {
-  await load();
-  if (S) {
-    const a = readAddress();
-    if (a.view && !savedView(a.view)) {
-      viewName = ""; applyView(baseView());
-      toast(`No view named “${a.view}”. Showing All tickets.`);
-    } else {
-      viewName = a.view;
-      applyView({ ...baseView(), ...a.overrides });
-    }
-    tab = a.tab;
-    addressReady = true;
-    render();
+// Take the view, filters, tab and open ticket from the address (called once, with S loaded).
+function adoptAddress() {
+  const a = readAddress();
+  if (a.view && !savedView(a.view)) {
+    viewName = ""; applyView(baseView());
+    toast(`No view named “${a.view}”. Showing All tickets.`);
+  } else {
+    viewName = a.view;
+    applyView({ ...baseView(), ...a.overrides });
   }
+  tab = a.tab;
+  addressReady = true;
+}
+function openFromHash() {
   const want = decodeURIComponent(location.hash.slice(1));
-  if (want === "new" && S?.edit) { openForm(); return; }
-  if (want && S) {
+  if (want === "new" && S.edit) { openForm(); return; }
+  if (want) {
     const t = S.tickets.find((x) => x.name === want || x.code === want || String(x.id) === want.replace(/^#/, ""));
     if (t) openTicket(t.id);
   }
 }
-start();
+load();
 setInterval(load, 5000);
 </script>
 </body>
