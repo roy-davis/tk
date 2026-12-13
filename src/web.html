@@ -123,6 +123,18 @@ main.groups .rows.scrolls { border-bottom: 1px solid var(--line); }
 .side-item:hover, .side-item.on { background: var(--hover); }
 .side-item .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .side-item .pc { color: var(--muted); white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; }
+.vrow { display: flex; align-items: center; margin: 0 -8px; border-radius: 6px; position: relative; }
+.vrow:hover, .vrow.on { background: var(--hover); }
+.vrow .side-item { margin: 0; width: auto; flex: 1; min-width: 0; background: none; }
+.vrow .ed { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.vmore { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 4px 8px; border-radius: 5px; font-size: 15px; line-height: 1; }
+.vmore:hover { background: var(--band); color: var(--ink); }
+.vmenu { position: absolute; right: 0; top: calc(100% + 2px); z-index: 20; }
+.vacts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+.vacts .fbtn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.vname { width: 100%; margin: 8px 0 2px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+.vhelp { color: var(--muted); font-size: 12.5px; margin: 2px 0 0; }
+.verr { color: var(--alert); font-size: 12.5px; margin: 6px 0 0; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .stat .k { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
 .stat .k i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -248,7 +260,7 @@ pre.body { white-space: pre-wrap; word-wrap: break-word; font: 13px/1.55 ui-mono
 <div id="banner"></div>
 <div class="layout">
   <main id="main"></main>
-  <aside id="side"></aside>
+  <aside id="sidebar"><div id="vcard"></div><div id="side"></div></aside>
 </div>
 <div class="scrim" id="scrim"></div>
 <div class="peek" id="peek" role="dialog" aria-modal="true" aria-labelledby="p-title"></div>
@@ -430,6 +442,7 @@ function render() {
   renderControls();
   renderChips();
   if (tab === "tickets") renderList(); else renderActivity();
+  renderViews();
   renderSide();
   writeAddress();
 }
@@ -623,6 +636,88 @@ function tally(ts) {
 function cardHead(title, key) {
   return el("div", { class: "chead" }, el("h3", {}, title),
     F[key] ? el("button", { class: "clear", type: "button", "aria-label": `Clear ${title.toLowerCase()} filter`, onclick: () => { F[key] = ""; render(); } }, "Clear") : null);
+}
+
+// The Views card. While a name is being typed, the 5-second refresh leaves the card alone.
+let vedit = null;       // null, or { mode: "new" | "rename", from: name, value, error }
+let vmenu = "";         // the view whose ⋯ menu is open
+let vdelete = "";       // the view waiting for "Delete? Yes / No"
+const isEdited = () => JSON.stringify(viewOf()) !== JSON.stringify(baseView());
+function chooseView(name) {
+  viewName = name; applyView(baseView()); tab = "tickets"; vmenu = ""; vdelete = ""; vedit = null; render();
+}
+// Save the whole list, naming the revision this page last read. On a refusal the list is
+// reloaded, so a save from another tab is not overwritten.
+async function saveViews(list) {
+  try {
+    const j = await api("/api/views", { rev: S.views_rev, views: list });
+    S.views = list; S.views_rev = j.rev;
+    await load();
+    return null;
+  } catch (e) {
+    await load();
+    return e.message;
+  }
+}
+async function commitName() {
+  const name = (vedit.value || "").trim();
+  const list = vedit.mode === "new"
+    ? [...S.views, { ...viewOf(), name }]
+    : S.views.map((v) => (v.name === vedit.from ? { ...v, name } : v));
+  const from = vedit.from, mode = vedit.mode;
+  const err = await saveViews(list);
+  if (err) { vedit = { ...vedit, error: err }; renderViews(true); return; }
+  if (mode === "new" || viewName === from) viewName = name;
+  vedit = null; render();
+}
+async function changeList(list, after) {
+  vmenu = ""; vdelete = "";
+  const err = await saveViews(list);
+  if (err) { toast(err); return; }
+  if (after) after();
+  render();
+}
+function renderViews(force) {
+  if (vedit && !force && document.activeElement?.classList.contains("vname")) return;
+  const views = S.views || [];
+  const edited = isEdited();
+  const item = (name, label) => {
+    const on = viewName === name;
+    const i = views.findIndex((v) => v.name === name);
+    const menu = vmenu === name && name ? el("div", { class: "fmenu vmenu" },
+      el("button", { type: "button", onclick: () => { vmenu = ""; vedit = { mode: "rename", from: name, value: name }; renderViews(true); } }, "Rename"),
+      i > 0 ? el("button", { type: "button", onclick: () => { const l = [...views]; [l[i - 1], l[i]] = [l[i], l[i - 1]]; changeList(l); } }, "Move up") : null,
+      i < views.length - 1 ? el("button", { type: "button", onclick: () => { const l = [...views]; [l[i + 1], l[i]] = [l[i], l[i + 1]]; changeList(l); } }, "Move down") : null,
+      vdelete === name
+        ? el("div", { style: "display:flex;gap:6px;padding:4px 8px;align-items:center" }, `Delete “${name}”?`,
+            el("button", { type: "button", class: "fbtn", style: "width:auto", onclick: () => changeList(views.filter((v) => v.name !== name), () => { if (viewName === name) viewName = ""; }) }, "Yes"),
+            el("button", { type: "button", class: "fbtn", style: "width:auto", onclick: () => { vdelete = ""; renderViews(true); } }, "No"))
+        : el("button", { type: "button", onclick: () => { vdelete = name; renderViews(true); } }, "Delete…")) : null;
+    return el("div", { class: "vrow" + (on ? " on" : "") },
+      el("button", { class: "side-item", type: "button", onclick: () => chooseView(name) },
+        el("span", { class: "nm" }, label), on && edited ? el("span", { class: "ed" }, "· edited") : null),
+      name && S.edit ? el("button", { class: "vmore", type: "button", "aria-label": `More for ${name}`, onclick: () => { vmenu = vmenu === name ? "" : name; vdelete = ""; renderViews(true); } }, "⋯") : null,
+      menu);
+  };
+  let editor = null;
+  if (vedit) {
+    const input = el("input", { class: "vname", "aria-label": "View name", placeholder: "Name this view", value: vedit.value || "" });
+    input.addEventListener("input", () => { vedit.value = input.value; });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); commitName(); }
+      if (e.key === "Escape") { e.stopPropagation(); vedit = null; renderViews(true); }
+    });
+    editor = [input, el("div", { class: "vhelp" }, vedit.mode === "new" ? "Enter saves the current filters and grouping. Esc cancels." : "Enter renames. Esc cancels."),
+      vedit.error && vedit.error !== S.views_error ? el("div", { class: "verr", role: "alert" }, vedit.error) : null];
+    if (force) setTimeout(() => { const i = document.querySelector(".vname"); if (i && document.activeElement !== i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } });
+  }
+  const actions = S.edit && edited && !vedit ? el("div", { class: "vacts" },
+    viewName ? el("button", { class: "fbtn primary", type: "button", onclick: () => changeList(views.map((v) => (v.name === viewName ? { ...viewOf(), name: viewName } : v))) }, "Save") : null,
+    el("button", { class: "fbtn", type: "button", onclick: () => { vedit = { mode: "new", value: "" }; renderViews(true); } }, "Save as new view")) : null;
+  $("vcard").replaceChildren(el("div", { class: "card" }, el("h3", {}, "Views"),
+    item("", "All tickets"), views.map((v) => item(v.name, v.name)),
+    S.views_error ? el("div", { class: "verr", role: "alert" }, S.views_error) : null,
+    editor, actions));
 }
 
 function renderSide() {
@@ -1088,7 +1183,10 @@ function panelBusy() {
 }
 
 $("scrim").addEventListener("click", closePeek);
-document.addEventListener("pointerdown", (e) => { if (fmenu && !$("fctl").contains(e.target)) { fmenu = ""; renderControls(); } });
+document.addEventListener("pointerdown", (e) => {
+  if (fmenu && !$("fctl").contains(e.target)) { fmenu = ""; renderControls(); }
+  if (vmenu && !e.target.closest(".vrow")) { vmenu = ""; vdelete = ""; renderViews(true); }
+});
 // Clicking anywhere else closes the status menu.
 document.addEventListener("pointerdown", (e) => {
   const menu = document.querySelector(".peek .menu"), btn = document.querySelector(".peek .stbtn");
@@ -1112,8 +1210,13 @@ async function start() {
   await load();
   if (S) {
     const a = readAddress();
-    viewName = a.view && savedView(a.view) ? a.view : "";
-    applyView({ ...baseView(), ...a.overrides });
+    if (a.view && !savedView(a.view)) {
+      viewName = ""; applyView(baseView());
+      toast(`No view named “${a.view}”. Showing All tickets.`);
+    } else {
+      viewName = a.view;
+      applyView({ ...baseView(), ...a.overrides });
+    }
     tab = a.tab;
     addressReady = true;
     render();
