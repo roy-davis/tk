@@ -53,13 +53,27 @@ pub struct Store {
     pub cfg: Config,
 }
 
-/// Walk up from the current directory to find `.tk/`, as git does with `.git/`.
+/// Find `.tk/`: walk up from the current directory, as git does with `.git/`.
 pub fn find_dir() -> Option<PathBuf> {
-    let mut cur = std::env::current_dir().ok()?;
+    locate().map(|(d, _)| d)
+}
+
+/// The `.tk/` to use, and whether it is shared from the main checkout. Inside a linked git
+/// worktree that is the main checkout's `.tk/`, so every worktree sees one set of tickets and
+/// the worktree's own checked-out copy is never written.
+pub fn locate() -> Option<(PathBuf, bool)> {
+    let cwd = std::env::current_dir().ok()?;
+    if let Some(w) = crate::git::linked_worktree(&cwd) {
+        let dir = w.main.join(".tk");
+        if dir.is_dir() {
+            return Some((dir, true));
+        }
+    }
+    let mut cur = cwd;
     loop {
         let cand = cur.join(".tk");
         if cand.is_dir() {
-            return Some(cand);
+            return Some((cand, false));
         }
         if !cur.pop() {
             return None;

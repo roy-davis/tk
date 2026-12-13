@@ -4,6 +4,7 @@ mod check;
 mod model;
 mod render;
 mod store;
+mod git;
 mod views;
 mod web;
 
@@ -1240,9 +1241,10 @@ fn close(id: &str, note: Option<String>, status: &str) -> Result<()> {
 
 fn context(full: bool, json: bool) -> Result<()> {
     // Silent outside a tk project, so the session hook never errors.
-    let Some(dir) = store::find_dir() else {
+    let Some((dir, shared)) = store::locate() else {
         return Ok(());
     };
+    let shared_from = shared.then(|| project_root(&dir));
     let s = Store::open_at(dir.clone())?;
     let g = s.graph()?;
     let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
@@ -1262,11 +1264,15 @@ fn context(full: bool, json: bool) -> Result<()> {
             "blocked_total": blocked,
             "for_people": people.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "conventions": conventions,
+            "shared_from": shared_from.as_ref().map(|p| p.display().to_string()),
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     let mut out: Vec<String> = Vec::new();
+    if let Some(m) = &shared_from {
+        out.push(format!("Tickets: shared with the main checkout at {}.", m.display()));
+    }
     let p = s.problems()?;
     if !p.is_empty() {
         out.push(format!("Warning: tickets.jsonl has {p}. Run tk check --fix."));

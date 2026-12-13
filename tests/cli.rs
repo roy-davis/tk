@@ -76,9 +76,13 @@ impl Env {
     }
 
     fn git(&self, args: &[&str]) {
+        self.git_at(&self.dir, args)
+    }
+
+    fn git_at(&self, cwd: &Path, args: &[&str]) {
         let o = Command::new("git")
             .args(args)
-            .current_dir(&self.dir)
+            .current_dir(cwd)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "t")
@@ -86,6 +90,33 @@ impl Env {
             .output()
             .unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    /// A git worktree on a new branch tk/<name>: inside the project folder (as some tools
+    /// place them) or beside it.
+    fn worktree(&self, name: &str, inside: bool) -> PathBuf {
+        let path = if inside {
+            self.dir.join(".claude/worktrees").join(name)
+        } else {
+            self.dir.with_file_name(format!("{}-wt-{name}", self.dir.file_name().unwrap().to_string_lossy()))
+        };
+        let _ = std::fs::remove_dir_all(&path);
+        self.git(&["worktree", "add", "-q", "-b", &format!("tk/{name}"), path.to_str().unwrap()]);
+        path
+    }
+
+    /// Run tk in a worktree and require success.
+    fn in_wt(&self, wt: &Path, args: &[&str]) -> String {
+        let o = self.run_in(wt, args, None, &[]);
+        assert_eq!(o.code, 0, "tk {args:?} in {} failed: {}{}", wt.display(), o.out, o.err);
+        o.out
+    }
+
+    /// A git repository on main with everything committed.
+    fn repo(&self) {
+        self.git(&["init", "-q", "-b", "main"]);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "base"]);
     }
 
     /// A dependency chain: A1 blocks B1; B1 blocks B2, B3, B4, B5.
@@ -100,6 +131,14 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        let name = self.dir.file_name().unwrap().to_string_lossy().to_string();
+        if let Ok(rd) = std::fs::read_dir(self.dir.parent().unwrap()) {
+            for d in rd.flatten() {
+                if d.file_name().to_string_lossy().starts_with(&format!("{name}-wt-")) {
+                    let _ = std::fs::remove_dir_all(d.path());
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -1404,4 +1443,52 @@ fn init_ignores_views_file() {
     let e = Env::new();
     let gi = std::fs::read_to_string(e.dir.join(".gitignore")).unwrap();
     assert!(gi.lines().any(|l| l == ".tk/views.json"), "{gi}");
+}
+
+#[test]
+fn worktree_uses_main_checkout_tickets() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let wt = e.worktree("b1", false);
+    let copy = std::fs::read_to_string(wt.join(".tk/tickets.jsonl")).unwrap();
+    e.ok(&["add", "Added after the worktree", "--code", "C1"]);
+    assert!(e.in_wt(&wt, &["list"]).contains("C1"), "the worktree reads the main checkout's tickets");
+    e.in_wt(&wt, &["note", "B1", "from the worktree"]);
+    assert!(e.jsonl().contains("from the worktree"), "writes land in the main checkout");
+    assert_eq!(std::fs::read_to_string(wt.join(".tk/tickets.jsonl")).unwrap(), copy, "the worktree's copy is never written");
+    let main = std::fs::canonicalize(&e.dir).unwrap();
+    assert!(e.in_wt(&wt, &["context"]).contains(&format!("Tickets: shared with the main checkout at {}.", main.display())));
+    assert!(!e.ok(&["context"]).contains("shared with the main checkout"));
+}
+
+#[test]
+fn worktree_inside_the_main_checkout_uses_main_tickets() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let wt = e.worktree("b1", true);
+    let copy = std::fs::read_to_string(wt.join(".tk/tickets.jsonl")).unwrap();
+    e.in_wt(&wt, &["note", "B1", "from inside"]);
+    assert!(e.jsonl().contains("from inside"));
+    assert_eq!(std::fs::read_to_string(wt.join(".tk/tickets.jsonl")).unwrap(), copy);
+}
+
+#[test]
+fn worktree_falls_back_without_main_tk() {
+    // The repository root has no .tk/; the project lives in app/.
+    let e = Env::new();
+    let repo = e.dir.join("repo");
+    std::fs::create_dir_all(repo.join("app")).unwrap();
+    e.run_in(&repo.join("app"), &["init", "--no-claude"], None, &[]);
+    e.run_in(&repo.join("app"), &["add", "Feed log", "--code", "B1"], None, &[]);
+    e.git_at(&repo, &["init", "-q", "-b", "main"]);
+    e.git_at(&repo, &["add", "-A"]);
+    e.git_at(&repo, &["commit", "-qm", "base"]);
+    let wt = e.dir.join("repo-wt");
+    e.git_at(&repo, &["worktree", "add", "-q", "-b", "tk/b1", wt.to_str().unwrap()]);
+    e.in_wt(&wt.join("app"), &["note", "B1", "own copy"]);
+    assert!(std::fs::read_to_string(wt.join("app/.tk/tickets.jsonl")).unwrap().contains("own copy"));
+    assert!(!std::fs::read_to_string(repo.join("app/.tk/tickets.jsonl")).unwrap().contains("own copy"));
+    assert!(!e.in_wt(&wt.join("app"), &["context"]).contains("shared with the main checkout"));
 }
