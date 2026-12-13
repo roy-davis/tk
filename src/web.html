@@ -542,12 +542,13 @@ function groupRows(members) {
 
 // The order rows take within a group: by status lane, then as each status group sorts them
 // (in progress by last change, ready in tk next order, closed by most recently closed).
+let nextAt = new Map(); // ticket id → position in tk next order; set once per render by groupsFor
 function rowOrder(a, b) {
   const la = lane(a), lb = lane(b);
   if (la !== lb) return LANES.indexOf(la) - LANES.indexOf(lb);
   if (la === "done" || la === "cancelled") return (b.closed_at || "").localeCompare(a.closed_at || "");
   if (la === "doing") return (b.updated_at || "").localeCompare(a.updated_at || "");
-  if (la === "ready" && S.next_order) { const at = new Map(S.next_order.map((id, i) => [id, i])); return (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9); }
+  if (la === "ready") return (nextAt.get(a.id) ?? 1e9) - (nextAt.get(b.id) ?? 1e9);
   return a.id - b.id;
 }
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
@@ -555,6 +556,7 @@ const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
 // The groups to show for the visible tickets ts. Milestone and tag groups carry progress over
 // every ticket the filters pick except the Statuses filter, so hiding Done keeps real progress.
 function groupsFor(ts) {
+  nextAt = new Map((S.next_order || []).map((id, i) => [id, i]));
   if (F.group === "status")
     return GROUPS.map(([key, label]) => ({ key, label, icon: glyph(key), members: ts.filter((t) => lane(t) === key).sort(rowOrder), progress: null }))
       .filter((g) => g.members.length);
