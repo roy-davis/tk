@@ -346,7 +346,7 @@ fn list_filters_all_and_cap() {
     e.ok(&["done", "1"]);
     let l = e.ok(&["list"]);
     assert_eq!(l.lines().count(), 21);
-    assert!(l.ends_with("… 4 more. Narrow with --project, --milestone, --kind or --assignee, or pass --limit 0.\n"), "{l}");
+    assert!(l.ends_with("… 4 more. Narrow with --project, --milestone, --kind, --tag or --assignee, or pass --limit 0.\n"), "{l}");
     assert_eq!(e.ok(&["list", "--limit", "0"]).lines().count(), 24);
     assert_eq!(e.ok(&["list", "--all", "--limit", "0"]).lines().count(), 25);
     assert_eq!(e.ok(&["list", "--milestone", "M2"]).lines().count(), 12);
@@ -1239,4 +1239,18 @@ fn check_fix_unions_tags_of_the_same_ticket() {
     std::fs::write(e.dir.join(".tk/tickets.jsonl"), format!("{line}{other}")).unwrap();
     e.run(&["check", "--fix"]);
     assert!(e.jsonl().contains("\"tags\":[\"auth\",\"billing\"]"), "{}", e.jsonl());
+}
+
+#[test]
+fn tags_filter_show_json_and_search() {
+    let e = Env::new();
+    e.ok(&["add", "Login fix", "--code", "L1", "--tag", "auth,billing"]);
+    e.ok(&["add", "Invoice PDF", "--code", "I1", "--tag", "billing"]);
+    e.ok(&["add", "Untagged", "--code", "U1"]);
+    assert_eq!(codes(&e.ok(&["list", "--tag", "Auth"])), vec!["L1"]);
+    assert_eq!(codes(&e.ok(&["ready", "--tag", "billing"])), vec!["L1", "I1"]);
+    assert!(e.ok(&["show", "L1"]).contains("tags: auth, billing"));
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["show", "U1", "--json"])).unwrap();
+    assert_eq!(j["tags"], serde_json::json!([]));
+    assert_eq!(codes(&e.ok(&["search", "auth"])), vec!["L1"]);
 }

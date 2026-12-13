@@ -78,6 +78,9 @@ struct Filters {
     /// Only this kind
     #[arg(long)]
     kind: Option<String>,
+    /// Only tickets with this tag
+    #[arg(long)]
+    tag: Option<String>,
     /// Only tickets for this person; "claude" for the agent's, "all" for everyone's.
     /// tk ready and tk next show only the agent's unless this is given.
     #[arg(long)]
@@ -759,12 +762,13 @@ fn filter(g: &Graph, ids: Vec<i64>, f: &Filters) -> Vec<i64> {
             f.project.as_ref().is_none_or(|p| t.project.as_ref() == Some(p))
                 && f.milestone.as_ref().is_none_or(|m| t.milestone.as_ref() == Some(m))
                 && f.kind.as_ref().is_none_or(|k| t.kind.as_ref() == Some(k))
+                && f.tag.as_ref().is_none_or(|x| t.tags.contains(&x.trim().to_lowercase()))
                 && f.assignee.as_ref().is_none_or(|a| model::assignee_matches(&t.assignee, a))
         })
         .collect()
 }
 
-const NARROW: &str = "Narrow with --project, --milestone, --kind or --assignee, or pass --limit 0.";
+const NARROW: &str = "Narrow with --project, --milestone, --kind, --tag or --assignee, or pass --limit 0.";
 
 /// Ready tickets for tk ready / tk next: the agent's unless --assignee names someone (or all).
 fn ready_ids(g: &Graph, f: &Filters) -> Vec<i64> {
@@ -882,7 +886,7 @@ fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::Next { assignee, json } => {
             let (_s, g) = open_read()?;
-            let f = Filters { project: None, milestone: None, kind: None, assignee };
+            let f = Filters { project: None, milestone: None, kind: None, tag: None, assignee };
             let ids = ready_ids(&g, &f);
             let tied = g.tied_with_first(&ids);
             match ids.first() {
@@ -986,6 +990,7 @@ fn run(cmd: Cmd) -> Result<()> {
                         || t.body.to_lowercase().contains(&q)
                         || t.code.as_deref().is_some_and(|c| c.to_lowercase().contains(&q))
                         || t.notes.iter().any(|n| n.body.to_lowercase().contains(&q))
+                        || t.tags.iter().any(|x| x.contains(&q))
                 })
                 .map(|t| t.id)
                 .collect();
