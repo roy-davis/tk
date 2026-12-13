@@ -1612,3 +1612,23 @@ fn branch_field_keeps_old_lines_unchanged() {
     e.ok(&["start", "O1"]);
     assert_eq!(e.jsonl(), before);
 }
+
+#[test]
+fn context_lists_in_review_with_branches() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.ok(&["add", "Egg count", "--code", "C1"]);
+    e.repo();
+    let (b1, c1) = (e.worktree("b1", false), e.worktree("c1", false));
+    e.in_wt(&b1, &["start", "B1"]);
+    e.in_wt(&c1, &["start", "C1"]);
+    e.in_wt(&c1, &["review", "C1"]);
+    let out = e.ok(&["context"]);
+    let (doing, review) = out.split_once("In review:").expect(&out);
+    assert!(doing.contains("B1") && doing.contains("on tk/b1"), "{out}");
+    assert!(review.contains("C1") && review.contains("on tk/c1"), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&e.ok(&["context", "--json"])).unwrap();
+    assert_eq!(j["in_review"].as_array().unwrap().len(), 1);
+    assert_eq!(j["in_review"][0]["branch"], "tk/c1");
+    assert_eq!(j["in_progress"][0]["branch"], "tk/b1");
+}

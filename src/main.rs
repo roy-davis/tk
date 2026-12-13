@@ -1290,6 +1290,7 @@ fn context(full: bool, json: bool) -> Result<()> {
     let s = Store::open_at(dir.clone())?;
     let g = s.graph()?;
     let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
+    let review: Vec<i64> = g.t.values().filter(|t| t.status == "review").map(|t| t.id).collect();
     let mut ready = g.ready_for_agent();
     g.next_order(&mut ready);
     let tied = g.tied_with_first(&ready);
@@ -1300,6 +1301,7 @@ fn context(full: bool, json: bool) -> Result<()> {
     if json {
         let v = serde_json::json!({
             "in_progress": doing.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
+            "in_review": review.iter().map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "ready": ready.iter().take(5).map(|i| render::ticket_json(&g, *i, false)).collect::<Vec<_>>(),
             "ready_total": ready.len(),
             "choice": if tied.len() > 1 { "ask" } else { "clear" },
@@ -1327,9 +1329,24 @@ fn context(full: bool, json: bool) -> Result<()> {
         doing.len(),
         ready.len()
     ));
+    // Each line names the branch a builder holds the ticket on, so the main agent can find it.
+    let with_branch = |ids: &[i64]| -> Vec<String> {
+        render::lines(&g, ids, &[])
+            .into_iter()
+            .zip(ids)
+            .map(|(l, i)| match &g.get(*i).branch {
+                Some(b) => format!("{l}  on {b}"),
+                None => l,
+            })
+            .collect()
+    };
     if !doing.is_empty() {
         out.push("In progress:".into());
-        out.extend(render::lines(&g, &doing, &[]));
+        out.extend(with_branch(&doing));
+    }
+    if !review.is_empty() {
+        out.push("In review:".into());
+        out.extend(with_branch(&review));
     }
     if ready.is_empty() {
         out.push("Nothing is ready.".into());
