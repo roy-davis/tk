@@ -1197,3 +1197,46 @@ fn cancelling_a_blocker_names_the_work_it_releases() {
     assert!(o.err.contains("E is cancelled, so F no longer waits for it. If F still needs that work, give it another blocker or cancel it."), "{}", o.err);
     assert!(codes(&e.ok(&["ready"])).contains(&"F".to_string()));
 }
+
+fn rusqlite_set_user_version(path: &Path, v: i64) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(&format!("PRAGMA user_version={v};")).unwrap();
+}
+
+#[test]
+fn tags_are_set_normalised_and_cleared() {
+    let e = Env::new();
+    e.ok(&["add", "Login fix", "--code", "L1", "--tag", "Auth, billing,auth"]);
+    assert!(e.jsonl().contains("\"tags\":[\"auth\",\"billing\"]"), "{}", e.jsonl());
+    e.ok(&["edit", "L1", "--tag", "auth"]);
+    assert!(e.jsonl().contains("\"tags\":[\"auth\"]"));
+    e.ok(&["edit", "L1", "--tag", ""]);
+    assert!(!e.jsonl().contains("\"tags\""));
+    let err = e.fails(&["add", "Bad", "--tag", "two words"]);
+    assert_eq!(err.trim(), "Tag \"two words\" must not contain spaces or commas, or start with #. Try a tag such as auth.");
+    assert!(e.fails(&["add", "Bad", "--tag", "#auth"]).contains("start with #"));
+}
+
+#[test]
+fn tags_old_files_load_unchanged() {
+    let e = Env::new();
+    e.ok(&["add", "Old ticket", "--code", "O1"]);
+    let before = e.jsonl();
+    assert!(!before.contains("tags"));
+    // A cache from before tags: force cache version 3, then read.
+    rusqlite_set_user_version(&e.dir.join(".tk/tk.db"), 3);
+    e.ok(&["list"]);
+    assert_eq!(e.jsonl(), before);
+}
+
+#[test]
+fn check_fix_unions_tags_of_the_same_ticket() {
+    // Two copies of one ticket (same id and created_at) with different tags merge to the union.
+    let e = Env::new();
+    e.ok(&["add", "Shared", "--code", "S1", "--tag", "auth"]);
+    let line = e.jsonl();
+    let other = line.replace("\"tags\":[\"auth\"]", "\"tags\":[\"billing\"]");
+    std::fs::write(e.dir.join(".tk/tickets.jsonl"), format!("{line}{other}")).unwrap();
+    e.run(&["check", "--fix"]);
+    assert!(e.jsonl().contains("\"tags\":[\"auth\",\"billing\"]"), "{}", e.jsonl());
+}

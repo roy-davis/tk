@@ -279,6 +279,7 @@ fn edit(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
         assignee: text(&v, "assignee"),
         priority: text(&v, "priority"),
         body: text(&v, "body").map(clean_body),
+        tags: None,
         blocked_by: list(&v, "blocked_by")?,
     };
     let mut s = open_store(dir)?;
@@ -302,6 +303,7 @@ fn add_ticket(dir: &Path, raw: &[u8]) -> Reply {
         assignee: text("assignee"),
         priority: text("priority"),
         blocked_by,
+        tags: Vec::new(),
         body: clean_body(text("body").unwrap_or_default()),
     };
     if new.title.trim().is_empty() {

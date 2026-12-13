@@ -176,6 +176,9 @@ enum Cmd {
         /// Comma-separated ids or codes that block this ticket
         #[arg(long, value_delimiter = ',')]
         blocked_by: Vec<String>,
+        /// Comma-separated tags, such as auth,billing
+        #[arg(long, value_delimiter = ',')]
+        tag: Vec<String>,
         /// Markdown brief; "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
         body: Option<String>,
@@ -201,6 +204,9 @@ enum Cmd {
         /// urgent, high, normal or low
         #[arg(long)]
         priority: Option<String>,
+        /// Comma-separated tags; replaces the list ("" clears it)
+        #[arg(long)]
+        tag: Option<String>,
         /// "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
         body: Option<String>,
@@ -342,6 +348,7 @@ pub struct NewTicket {
     pub assignee: Option<String>,
     pub priority: Option<String>,
     pub blocked_by: Vec<String>,
+    pub tags: Vec<String>,
     pub body: String,
 }
 
@@ -352,6 +359,7 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
         return Err(fail!("The title is empty. Run tk add \"<title>\"."));
     }
     let priority = model::normalise_priority(n.priority.clone())?;
+    let tags = model::normalise_tags(&n.tags)?;
     s.write(|c, g| {
         let code = opt(&n.code).flatten();
         if let Some(cd) = &code {
@@ -381,6 +389,7 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
             parent_id: parent,
             assignee: model::normalise_assignee(n.assignee.clone()),
             priority: priority.clone(),
+            tags: tags.clone(),
             body: n.body.clone(),
             created_at: at.clone(),
             updated_at: at.clone(),
@@ -553,6 +562,7 @@ pub struct TicketEdit {
     pub assignee: Option<String>,
     pub priority: Option<String>,
     pub body: Option<String>,
+    pub tags: Option<Vec<String>>,
     pub blocked_by: Option<Vec<String>>,
 }
 
@@ -561,6 +571,10 @@ pub struct TicketEdit {
 pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, Graph, bool, Vec<i64>)> {
     let priority = match &e.priority {
         Some(p) => Some(model::normalise_priority(Some(p.clone()))?),
+        None => None,
+    };
+    let tags = match &e.tags {
+        Some(t) => Some(model::normalise_tags(t)?),
         None => None,
     };
     let mut changed = false;
@@ -606,6 +620,12 @@ pub fn edit_ticket(s: &mut Store, raw_id: &str, e: &TicketEdit) -> Result<(i64, 
         }
         if let Some(b) = &e.body {
             set("body", Some(&t.body), Some(b.clone()))?;
+        }
+        if let Some(tags) = &tags
+            && *tags != t.tags
+        {
+            c.execute("UPDATE tickets SET tags=?1 WHERE id=?2", params![serde_json::to_string(tags)?, id])?;
+            changed = true;
         }
         if let Some(p) = opt(&e.parent) {
             let pid = match p {
@@ -978,7 +998,7 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Add { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, body } => {
+        Cmd::Add { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, tag, body } => {
             let title = title.trim().to_string();
             if title.is_empty() {
                 return Err(fail!("The title is empty. Run tk add \"<title>\"."));
@@ -988,7 +1008,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 None => String::new(),
             };
             let mut s = Store::open()?;
-            let new = NewTicket { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, body };
+            let new = NewTicket { title, code, kind, project, milestone, parent, assignee, priority, blocked_by, tags: tag, body };
             let (id, g) = create_ticket(&mut s, &new)?;
             if let Some(w) = brief_warning(&new.body, &g.name(id)) {
                 eprintln!("Warning: {w}");
@@ -996,16 +1016,16 @@ fn run(cmd: Cmd) -> Result<()> {
             println!("{}", render::line(&g, id));
             Ok(())
         }
-        Cmd::Edit { id, title, code, kind, project, milestone, parent, assignee, priority, body } => {
+        Cmd::Edit { id, title, code, kind, project, milestone, parent, assignee, priority, tag, body } => {
             let body = match body {
                 Some(b) => Some(text_arg(&b)?),
                 None => None,
             };
             let mut s = Store::open()?;
-            let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, priority, body, blocked_by: None };
+            let e = TicketEdit { title, code, kind, project, milestone, parent, assignee, priority, body, tags: tag.map(|t| vec![t]), blocked_by: None };
             let (id, g, changed, busy) = edit_ticket(&mut s, &id, &e)?;
             if !changed {
-                return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee, --priority or --body."));
+                return Err(fail!("Nothing to change. Pass --title, --code, --kind, --project, --milestone, --parent, --assignee, --priority, --tag or --body."));
             }
             println!("{}", render::line(&g, id));
             if let Some(w) = in_progress_warning(&g, &busy) {

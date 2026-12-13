@@ -27,7 +27,9 @@ fn merge_same(mut copies: Vec<Ticket>) -> Ticket {
     let mut base = copies.last().cloned().expect("non-empty");
     let mut notes: Vec<Note> = Vec::new();
     let mut rels: Vec<Rel> = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
     for c in &copies {
+        tags.extend(c.tags.iter().cloned());
         for n in &c.notes {
             if !notes.iter().any(|x| x.created_at == n.created_at && x.author == n.author && x.body == n.body) {
                 notes.push(n.clone());
@@ -47,6 +49,9 @@ fn merge_same(mut copies: Vec<Ticket>) -> Ticket {
     }
     base.notes = notes;
     base.relations = rels;
+    tags.sort();
+    tags.dedup();
+    base.tags = tags;
     base
 }
 

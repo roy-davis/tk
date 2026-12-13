@@ -97,6 +97,10 @@ pub struct Ticket {
     pub relations: Vec<Rel>,
     #[serde(default = "default_status")]
     pub status: String,
+    /// Lowercase labels such as a domain. Left out of the JSON when empty, so lines from
+    /// before tags stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub title: String,
     #[serde(default)]
     pub updated_at: String,
@@ -114,6 +118,25 @@ pub fn assignee_matches(assignee: &Option<String>, want: &str) -> bool {
         None => want.eq_ignore_ascii_case("claude"),
         Some(a) => a.eq_ignore_ascii_case(want.trim()),
     }
+}
+
+/// Tags to store: each entry may hold several, comma-separated. Trimmed, lowercased, blanks
+/// dropped, sorted and de-duplicated. A tag with whitespace, or starting with #, is refused.
+pub fn normalise_tags(raw: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for piece in raw.iter().flat_map(|r| r.split(',')) {
+        let t = piece.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains(char::is_whitespace) || t.starts_with('#') {
+            return Err(crate::fail!("Tag \"{t}\" must not contain spaces or commas, or start with #. Try a tag such as auth."));
+        }
+        out.push(t.to_lowercase());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// The priority to store: "normal" or blank is stored as None. An unknown word is refused.
