@@ -15,7 +15,7 @@ use std::time::Duration;
 /// The tickets.jsonl format version, recorded in config.json.
 pub const SCHEMA: i64 = 1;
 /// The SQLite cache layout. A change rebuilds the cache from tickets.jsonl.
-const CACHE: i64 = 4;
+const CACHE: i64 = 5;
 pub const JSONL: &str = "tickets.jsonl";
 
 const DDL: &str = "
@@ -23,7 +23,7 @@ CREATE TABLE tickets(
   id INTEGER PRIMARY KEY, code TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
   kind TEXT, project TEXT, milestone TEXT, parent_id INTEGER, body TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT, assignee TEXT, priority TEXT,
-  tags TEXT NOT NULL DEFAULT '[]');
+  tags TEXT NOT NULL DEFAULT '[]', branch TEXT);
 CREATE INDEX tickets_code ON tickets(code);
 CREATE TABLE relations(
   from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, type TEXT NOT NULL, created_at TEXT,
@@ -148,11 +148,11 @@ fn set_meta(c: &Connection, key: &str, value: &str) -> Result<()> {
 
 pub fn insert_ticket(c: &Connection, t: &Ticket) -> Result<()> {
     c.execute(
-        "INSERT INTO tickets(id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee, priority, tags)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        "INSERT INTO tickets(id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee, priority, tags, branch)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             t.id, t.code, t.title, t.status, t.kind, t.project, t.milestone, t.parent_id, t.body,
-            t.created_at, t.updated_at, t.closed_at, t.assignee, t.priority, serde_json::to_string(&t.tags)?
+            t.created_at, t.updated_at, t.closed_at, t.assignee, t.priority, serde_json::to_string(&t.tags)?, t.branch
         ],
     )?;
     for r in &t.relations {
@@ -215,7 +215,7 @@ fn sync_locked(c: &Connection, dir: &Path) -> Result<()> {
 pub fn load(c: &Connection) -> Result<BTreeMap<i64, Ticket>> {
     let mut map = BTreeMap::new();
     let mut st = c.prepare(
-        "SELECT id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee, priority, tags FROM tickets",
+        "SELECT id, code, title, status, kind, project, milestone, parent_id, body, created_at, updated_at, closed_at, assignee, priority, tags, branch FROM tickets",
     )?;
     let rows = st.query_map([], |r| {
         Ok(Ticket {
@@ -234,6 +234,7 @@ pub fn load(c: &Connection) -> Result<BTreeMap<i64, Ticket>> {
             assignee: r.get(12)?,
             priority: r.get(13)?,
             tags: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
+            branch: r.get(15)?,
             notes: Vec::new(),
             relations: Vec::new(),
         })

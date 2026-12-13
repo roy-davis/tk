@@ -73,6 +73,10 @@ pub struct Ticket {
     pub assignee: Option<String>,
     #[serde(default)]
     pub body: String,
+    /// The branch the ticket is being (or was) built on, recorded by tk start in a linked
+    /// worktree. Left out of the JSON when None, so older lines stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
     #[serde(default)]

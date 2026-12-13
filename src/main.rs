@@ -396,6 +396,7 @@ pub fn create_ticket(s: &mut Store, n: &NewTicket) -> Result<(i64, Graph)> {
         let t = Ticket {
             id,
             code,
+            branch: None,
             title: title.clone(),
             status: "open".into(),
             kind: opt(&n.kind).flatten(),
@@ -753,11 +754,34 @@ pub fn add_note_as(c: &Connection, id: i64, body: &str, at: &str, author: &str) 
     Ok(())
 }
 
+/// Start a ticket from the branch `here` (None in the main checkout or on a detached HEAD).
+/// A ticket already in progress or in review may be started again only from the branch that
+/// holds it, so two builders never take the same ticket; from review that sends it back to
+/// doing. A fresh start records `here`.
+fn start_ticket(c: &Connection, g: &Graph, id: i64, here: Option<&str>) -> Result<()> {
+    let t = g.get(id);
+    if t.status == "doing" || t.status == "review" {
+        if t.branch.as_deref() != here {
+            let name = g.name(id);
+            let tail = format!("Pick another ticket, or run tk reopen {name} if nobody is working on it.");
+            return Err(match &t.branch {
+                Some(b) => fail!("{name} is already in progress on branch {b}. {tail}"),
+                None => fail!("{name} is already in progress. {tail}"),
+            });
+        }
+        return apply_status(c, g, id, "doing");
+    }
+    apply_status(c, g, id, "doing")?;
+    c.execute("UPDATE tickets SET branch=?1 WHERE id=?2", params![here, id])?;
+    Ok(())
+}
+
+/// Reopening (any change to open) clears the recorded branch: nobody holds the ticket.
 fn set_status(c: &Connection, id: i64, status: &str) -> Result<()> {
     let at = now();
     let closed = if status == "done" || status == "cancelled" { Some(at.clone()) } else { None };
     c.execute(
-        "UPDATE tickets SET status=?1, updated_at=?2, closed_at=?3 WHERE id=?4",
+        "UPDATE tickets SET status=?1, updated_at=?2, closed_at=?3, branch=CASE WHEN ?1='open' THEN NULL ELSE branch END WHERE id=?4",
         params![status, at, closed, id],
     )?;
     Ok(())
@@ -1068,7 +1092,8 @@ fn run(cmd: Cmd) -> Result<()> {
                     return Err(fail!("{} is {}. Run tk reopen {} first.", g.name(id), t.status, g.name(id)));
                 }
                 refuse_persons_ticket(g, id)?;
-                apply_status(c, g, id, "doing")?;
+                let here = std::env::current_dir().ok().and_then(|d| git::linked_worktree(&d)).and_then(|w| w.branch);
+                start_ticket(c, g, id, here.as_deref())?;
                 Ok(id)
             })?;
             println!("{}", render::line(&g, id));

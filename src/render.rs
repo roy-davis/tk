@@ -107,6 +107,7 @@ pub fn ticket_json(g: &Graph, id: i64, with_notes: bool) -> Value {
         m.insert("assignee".into(), json!(t.assignee));
         m.insert("priority".into(), json!(t.priority.as_deref().unwrap_or("normal")));
         m.insert("tags".into(), json!(t.tags));
+        m.insert("branch".into(), json!(t.branch));
     }
     v
 }
@@ -140,7 +141,7 @@ pub fn show(g: &Graph, id: i64, all_notes: bool) -> String {
     };
     let mut meta = vec![format!("status: {state}")];
     let tags = (!t.tags.is_empty()).then(|| t.tags.join(", "));
-    meta.extend([field("priority", &t.priority), field("for", &t.assignee), field("kind", &t.kind), field("tags", &tags), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
+    meta.extend([field("priority", &t.priority), field("for", &t.assignee), field("kind", &t.kind), field("tags", &tags), field("branch", &t.branch), field("project", &t.project), field("milestone", &t.milestone)].into_iter().flatten());
     out.push(meta.join("  "));
     if let Some(p) = t.parent_id {
         if g.t.contains_key(&p) {

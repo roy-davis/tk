@@ -1531,3 +1531,84 @@ fn reopen_warns_about_work_in_review() {
     let o = e.run(&["reopen", "A1"]);
     assert!(o.err.contains("B1 (review)"), "{}", o.err);
 }
+
+#[test]
+fn start_in_a_worktree_records_the_branch() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let wt = e.worktree("b1", false);
+    e.in_wt(&wt, &["start", "B1"]);
+    assert!(e.ok(&["show", "B1"]).contains("branch: tk/b1"));
+    assert!(e.ok(&["show", "B1", "--json"]).contains("\"branch\": \"tk/b1\""));
+    assert!(e.jsonl().contains("\"branch\":\"tk/b1\""), "{}", e.jsonl());
+    e.in_wt(&wt, &["start", "B1"]); // the same branch may start it again
+    e.in_wt(&wt, &["review", "B1"]);
+    e.in_wt(&wt, &["start", "B1"]); // review sends it back to its own branch
+    assert_eq!(codes(&e.ok(&["list", "--status", "doing"])), vec!["B1"]);
+    assert!(e.fails(&["start", "B1"]).contains(
+        "B1 is already in progress on branch tk/b1. Pick another ticket, or run tk reopen B1 if nobody is working on it."
+    ));
+    e.ok(&["reopen", "B1"]);
+    assert!(!e.ok(&["show", "B1"]).contains("branch:"));
+    assert!(e.ok(&["show", "B1", "--json"]).contains("\"branch\": null"));
+}
+
+#[test]
+fn second_start_from_another_worktree_is_refused() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.ok(&["add", "Egg count", "--code", "C1"]);
+    e.repo();
+    let (b1, b2) = (e.worktree("b1", false), e.worktree("b2", false));
+    e.in_wt(&b1, &["start", "B1"]);
+    let o = e.run_in(&b2, &["start", "B1"], None, &[]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("on branch tk/b1"), "{}", o.err);
+    e.ok(&["start", "C1"]); // main checkout: no branch recorded
+    let o = e.run_in(&b2, &["start", "C1"], None, &[]);
+    assert!(o.err.contains("C1 is already in progress. Pick another ticket, or run tk reopen C1 if nobody is working on it."), "{}", o.err);
+    e.ok(&["start", "C1"]); // no branch on either side counts as the same
+}
+
+#[test]
+fn simultaneous_starts_one_wins() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let (b1, b2) = (e.worktree("b1", false), e.worktree("b2", false));
+    for _ in 0..8 {
+        let codes: Vec<i32> = std::thread::scope(|s| {
+            let h1 = s.spawn(|| e.run_in(&b1, &["start", "B1"], None, &[]).code);
+            let h2 = s.spawn(|| e.run_in(&b2, &["start", "B1"], None, &[]).code);
+            vec![h1.join().unwrap(), h2.join().unwrap()]
+        });
+        assert_eq!(codes.iter().filter(|c| **c == 0).count(), 1, "{codes:?}");
+        e.ok(&["reopen", "B1"]);
+    }
+}
+
+#[test]
+fn detached_worktree_records_no_branch() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let wt = e.dir.with_file_name(format!("{}-wt-detached", e.dir.file_name().unwrap().to_string_lossy()));
+    e.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    e.in_wt(&wt, &["start", "B1"]);
+    assert!(!e.ok(&["show", "B1"]).contains("branch:"));
+    assert_eq!(codes(&e.ok(&["list", "--status", "doing"])), vec!["B1"]);
+}
+
+#[test]
+fn branch_field_keeps_old_lines_unchanged() {
+    let e = Env::new();
+    e.ok(&["add", "Old ticket", "--code", "O1"]);
+    e.ok(&["start", "O1"]);
+    let before = e.jsonl();
+    assert!(!before.contains("branch"));
+    rusqlite_set_user_version(&e.dir.join(".tk/tk.db"), 4);
+    e.ok(&["list"]);
+    e.ok(&["start", "O1"]);
+    assert_eq!(e.jsonl(), before);
+}
