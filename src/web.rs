@@ -389,7 +389,7 @@ fn project_key(dir: &Path) -> String {
 fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
     let (s, g) = open_graph(dir)?;
     let views = crate::views::load(dir);
-    let mut counts = json!({ "total": g.t.len(), "open": 0, "doing": 0, "done": 0, "cancelled": 0, "ready": 0, "blocked": 0 });
+    let mut counts = json!({ "total": g.t.len(), "open": 0, "doing": 0, "review": 0, "done": 0, "cancelled": 0, "ready": 0, "blocked": 0 });
     let mut tickets = Vec::with_capacity(g.t.len());
     let mut activity: Vec<(String, Value)> = Vec::new();
     for (id, t) in &g.t {
@@ -405,7 +405,7 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
         let blocked_by: Vec<i64> = if unfinished(&t.status) { g.active_blockers(*id) } else { Vec::new() };
         tickets.push(json!({
             "id": id, "num": g.num(*id), "name": g.name(*id), "code": t.code, "title": t.title,
-            "status": t.status, "kind": t.kind, "project": t.project, "milestone": t.milestone, "assignee": t.assignee, "tags": t.tags,
+            "status": t.status, "kind": t.kind, "project": t.project, "milestone": t.milestone, "assignee": t.assignee, "tags": t.tags, "branch": t.branch,
             "priority": t.priority.as_deref().unwrap_or("normal"),
             "parent_id": t.parent_id, "ready": ready, "blocked": blocked, "blocked_by": blocked_by,
             "open_children": g.open_children(*id), "children": g.children_of(*id),

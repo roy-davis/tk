@@ -9,14 +9,14 @@
 :root {
   --bg: #f7f7f6; --panel: #ffffff; --band: #eeeeec; --hover: #efefed; --ink: #1f1f1e; --ink2: #3d3d3b;
   --muted: #8b8b86; --line: #e6e6e3; --chip: #ffffff; --chipline: #e3e3e0;
-  --done: #3f9b63; --doing: #e2a427; --ready: #4a7fd6; --blocked: #8e98a6; --open: #a9a9a3; --cancelled: #a9a9a3;
+  --done: #3f9b63; --doing: #e2a427; --review: #9b6bd3; --ready: #4a7fd6; --blocked: #8e98a6; --open: #a9a9a3; --cancelled: #a9a9a3;
   --alert: #cf4a3f; --focus: #4a7fd6; --shadow: 0 8px 30px rgba(0,0,0,.12);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #171716; --panel: #1e1e1d; --band: #252523; --hover: #262624; --ink: #ececea; --ink2: #cfcfcc;
     --muted: #8c8c87; --line: #2e2e2b; --chip: #1e1e1d; --chipline: #353532;
-    --done: #55b47c; --doing: #e8b04a; --ready: #6b98e6; --blocked: #8994a3; --open: #6f6f6a; --cancelled: #6f6f6a;
+    --done: #55b47c; --doing: #e8b04a; --review: #b08be6; --ready: #6b98e6; --blocked: #8994a3; --open: #6f6f6a; --cancelled: #6f6f6a;
     --alert: #e0675b; --shadow: 0 8px 30px rgba(0,0,0,.5);
   }
 }
@@ -301,6 +301,7 @@ const C = (v) => `var(--${v})`;
 function glyph(l, w = 15) {
   switch (l) {
     case "doing": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("doing"), "stroke-width": 1.5 }], ["path", { d: "M8 4a4 4 0 0 1 0 8z", fill: C("doing") }]]);
+    case "review": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("review"), "stroke-width": 1.5 }], ["path", { d: "M8 4A4 4 0 1 1 4 8L8 8z", fill: C("review") }]]);
     case "ready": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("ready"), "stroke-width": 1.5 }]]);
     case "blocked": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("blocked"), "stroke-width": 1.5 }], ["path", { d: "M5.2 8h5.6", stroke: C("blocked"), "stroke-width": 1.6, "stroke-linecap": "round" }]]);
     case "open": return svg(w, [["circle", { cx: 8, cy: 8, r: 6.25, fill: "none", stroke: C("open"), "stroke-width": 1.5, "stroke-dasharray": "2.2 2.2" }]]);
@@ -319,7 +320,7 @@ function diamond(pct) {
   return svg(14, [["path", { d: "M8 1.8 14.2 8 8 14.2 1.8 8z", fill: pct >= 100 ? col : "none", stroke: col, "stroke-width": 1.4, "stroke-linejoin": "round" }]]);
 }
 
-const GROUPS = [["doing", "In progress"], ["ready", "Ready"], ["blocked", "Blocked"], ["open", "Open"], ["done", "Done"], ["cancelled", "Cancelled"]];
+const GROUPS = [["doing", "In progress"], ["review", "In review"], ["ready", "Ready"], ["blocked", "Blocked"], ["open", "Open"], ["done", "Done"], ["cancelled", "Cancelled"]];
 const LANE_NAME = Object.fromEntries(GROUPS);
 const LANES = GROUPS.map(([k]) => k);
 const GROUP_BY = [["status", "Status"], ["milestone", "Milestone"], ["tag", "Tag"]];
@@ -551,7 +552,7 @@ function rowOrder(a, b) {
   const la = lane(a), lb = lane(b);
   if (la !== lb) return LANES.indexOf(la) - LANES.indexOf(lb);
   if (la === "done" || la === "cancelled") return (b.closed_at || "").localeCompare(a.closed_at || "");
-  if (la === "doing") return (b.updated_at || "").localeCompare(a.updated_at || "");
+  if (la === "doing" || la === "review") return (b.updated_at || "").localeCompare(a.updated_at || "");
   if (la === "ready") return (nextAt.get(a.id) ?? 1e9) - (nextAt.get(b.id) ?? 1e9);
   return a.id - b.id;
 }
@@ -633,7 +634,7 @@ function layoutGroups(kept) {
 addEventListener("resize", () => layoutGroups());
 
 function tally(ts) {
-  const c = { done: 0, doing: 0, ready: 0, blocked: 0, open: 0, cancelled: 0 };
+  const c = { done: 0, doing: 0, review: 0, ready: 0, blocked: 0, open: 0, cancelled: 0 };
   for (const t of ts) c[lane(t)]++;
   return c;
 }
@@ -747,7 +748,7 @@ function renderSide() {
   for (const t of S.tickets) {
     const key = [...people.keys()].find((k) => k.toLowerCase() === who(t).toLowerCase()) || who(t);
     const c = people.get(key) || { open: 0, ready: 0 };
-    if (t.status === "open" || t.status === "doing") c.open++;
+    if (t.status === "open" || t.status === "doing" || t.status === "review") c.open++;
     if (t.ready) c.ready++;
     people.set(key, c);
   }
@@ -755,8 +756,8 @@ function renderSide() {
   $("side").replaceChildren(...[
     el("div", { class: "card" }, el("h3", {}, "Progress"),
       el("div", { class: "stats" }, stat("", "Scope", scope), stat("done", "Completed", c.done), stat("doing", "In progress", c.doing),
-        stat("ready", "Ready", c.ready), stat("blocked", "Blocked", c.blocked), c.open ? stat("open", "Open parents", c.open) : null),
-      el("div", { class: "pbar" }, seg("done", c.done), seg("doing", c.doing), seg("ready", c.ready), seg("blocked", c.blocked), seg("open", c.open)),
+        c.review ? stat("review", "In review", c.review) : null, stat("ready", "Ready", c.ready), stat("blocked", "Blocked", c.blocked), c.open ? stat("open", "Open parents", c.open) : null),
+      el("div", { class: "pbar" }, seg("done", c.done), seg("doing", c.doing), seg("review", c.review), seg("ready", c.ready), seg("blocked", c.blocked), seg("open", c.open)),
       el("div", { class: "pnote" }, `${pct}% complete` + (c.cancelled ? ` · ${c.cancelled} cancelled` : ""))),
     people.size > 1 ? el("div", { class: "card" }, cardHead("Assignees", "assignee"),
       [...people.entries()].sort((a, b) => (a[0] === "Claude" ? -1 : b[0] === "Claude" ? 1 : b[1].open - a[1].open || a[0].localeCompare(b[0]))).map(([name, c]) =>
@@ -948,6 +949,7 @@ async function openTicket(id, quiet, force) {
       prop("Assignee", personAv(who(t), 18), who(t), t.assignee ? el("span", { style: "color:var(--muted)" }, "· agents skip this ticket") : null),
       t.kind ? prop("Kind", el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind) : null,
       t.tags?.length ? prop("Tags", t.tags.map((g) => el("span", { class: "chip tagchip" }, "#", g))) : null,
+      t.branch ? prop("Branch", el("code", {}, t.branch)) : null,
       t.project ? prop("Project", t.project) : null,
       t.parent_id != null ? prop("Parent", nameOf(t.parent_id)) : null,
       prop("Created", el("span", { title: when(t.created_at) }, ago(t.created_at))),
@@ -1161,15 +1163,20 @@ async function api(path, payload) {
   return j;
 }
 
-const STATUS_OPTS = [["open", "Open"], ["doing", "In progress"], ["done", "Done"], ["cancelled", "Cancelled"]];
-const VERB = { open: "reopened", doing: "started", done: "marked done", cancelled: "cancelled" };
+const STATUS_OPTS = [["open", "Open"], ["doing", "In progress"], ["review", "In review"], ["done", "Done"], ["cancelled", "Cancelled"]];
+const VERB = { open: "reopened", doing: "started", review: "moved to In review", done: "marked done", cancelled: "cancelled" };
 async function setStatus(id, status, note) {
   try {
     const j = await api(`/api/ticket/${id}/status`, { status, note });
     await load();
     await openTicket(id, false, true);
-    const verb = status === "open" && j.before === "doing" ? "moved back to open" : VERB[status];
-    toast(`${j.name} ${verb}`, j.warning, j.before !== status ? { label: "Undo", fn: () => setStatus(id, j.before) } : null);
+    const verb = status === "open" && (j.before === "doing" || j.before === "review") ? "moved back to open"
+      : status === "doing" && j.before === "review" ? "moved back to In progress" : VERB[status];
+    // In review is reached only from In progress, so undoing back to it goes through In progress.
+    const undo = j.before === "review" && status !== "doing"
+      ? async () => { await api(`/api/ticket/${id}/status`, { status: "doing" }); setStatus(id, "review"); }
+      : () => setStatus(id, j.before);
+    toast(`${j.name} ${verb}`, j.warning, j.before !== status ? { label: "Undo", fn: undo } : null);
   } catch (e) {
     if (openId === id && $("p-err")) $("p-err").textContent = e.message; else toast(e.message, null, null, true);
   }

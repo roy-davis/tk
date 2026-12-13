@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 
 pub const FILE: &str = "views.json";
-const LANES: [&str; 6] = ["doing", "ready", "blocked", "open", "done", "cancelled"];
+const LANES: [&str; 7] = ["doing", "review", "ready", "blocked", "open", "done", "cancelled"];
 const GROUPS: [&str; 3] = ["status", "milestone", "tag"];
 const FIELDS: [&str; 5] = ["milestone", "kind", "assignee", "tag", "q"];
 /// The page's built-in view, which is never saved.
@@ -30,14 +30,33 @@ pub fn load(dir: &Path) -> Loaded {
         Err(e) => return Loaded { views: json!([]), rev: String::new(), error: Some(unreadable(&e.to_string())) },
     };
     let rev = store::hash(&bytes);
+    let mut version = 1;
     let parsed: Result<Value, String> = serde_json::from_slice::<Value>(&bytes)
         .map_err(|e| e.to_string())
-        .and_then(|v| v.get("views").cloned().ok_or_else(|| "no \"views\" list".to_string()))
-        .and_then(|v| validate(&v));
+        .and_then(|v| {
+            version = v.get("version").and_then(Value::as_i64).unwrap_or(1);
+            v.get("views").cloned().ok_or_else(|| "no \"views\" list".to_string())
+        })
+        .and_then(|v| validate(&v))
+        .map(|v| if version < 2 { with_review(v) } else { v });
     match parsed {
         Ok(views) => Loaded { views, rev, error: None },
         Err(e) => Loaded { views: json!([]), rev, error: Some(unreadable(&e)) },
     }
+}
+
+/// Views saved before In review existed: wherever a view shows In progress it now also shows
+/// In review, which used to be part of In progress. The file itself is left alone.
+fn with_review(mut views: Value) -> Value {
+    for v in views.as_array_mut().into_iter().flatten() {
+        if let Some(list) = v.get_mut("statuses").and_then(Value::as_array_mut)
+            && let Some(at) = list.iter().position(|s| s == "doing")
+            && !list.iter().any(|s| s == "review")
+        {
+            list.insert(at + 1, json!("review"));
+        }
+    }
+    views
 }
 
 fn unreadable(why: &str) -> String {
@@ -54,7 +73,7 @@ pub fn save(dir: &Path, rev: &str, views: &Value) -> Result<String, (u16, String
     if cur.rev != rev {
         return Err((409, "Views were changed in another tab. The list has been reloaded; make your change again.".into()));
     }
-    let text = serde_json::to_string_pretty(&json!({ "version": 1, "views": views })).map_err(|e| (500, e.to_string()))? + "\n";
+    let text = serde_json::to_string_pretty(&json!({ "version": 2, "views": views })).map_err(|e| (500, e.to_string()))? + "\n";
     if let Some(root) = dir.parent() {
         crate::ensure_line(&root.join(".gitignore"), ".tk/views.json").map_err(|e| (500, e.0))?;
     }

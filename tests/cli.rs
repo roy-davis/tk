@@ -1672,3 +1672,46 @@ fn parallel_loop_never_touches_tickets_on_branches() {
     assert_eq!(git_out(&e.dir, &["status", "--porcelain"]), "", "main checkout is clean");
     assert!(e.dir.join("b1.txt").exists() && e.dir.join("c1.txt").exists());
 }
+
+#[test]
+fn serve_state_has_review_and_branch() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.ok(&["add", "Egg count", "--code", "C1"]);
+    e.repo();
+    let wt = e.worktree("b1", false);
+    e.in_wt(&wt, &["start", "B1"]);
+    e.in_wt(&wt, &["review", "B1"]);
+    let p = Page::open(&e, &[]);
+    let st = p.state();
+    let b1 = st["tickets"].as_array().unwrap().iter().find(|t| t["code"] == "B1").unwrap().clone();
+    assert_eq!(b1["status"], "review");
+    assert_eq!(b1["branch"], "tk/b1");
+    assert_eq!(st["counts"]["review"], 1);
+    let c1 = st["tickets"].as_array().unwrap().iter().find(|t| t["code"] == "C1").unwrap()["id"].clone();
+    let (code, v) = p.post(&format!("/api/ticket/{c1}/status"), r#"{"status":"review"}"#);
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("C1 is open. Run tk start C1 first."), "{v}");
+}
+
+#[test]
+fn views_written_before_review_show_it() {
+    let e = Env::new();
+    let raw = r#"{"version":1,"views":[{"name":"Left","statuses":["doing","ready"],"group":"milestone"},{"name":"Done","statuses":["done"],"group":"milestone"}]}"#;
+    std::fs::write(e.dir.join(".tk/views.json"), raw).unwrap();
+    let p = Page::open(&e, &[]);
+    let st = p.state();
+    assert_eq!(st["views"][0]["statuses"], serde_json::json!(["doing", "review", "ready"]));
+    assert_eq!(st["views"][1]["statuses"], serde_json::json!(["done"]));
+    assert_eq!(std::fs::read_to_string(e.dir.join(".tk/views.json")).unwrap(), raw);
+    // A view may list review itself, and a view saved now that leaves review out keeps it out.
+    let body = format!(
+        r#"{{"rev":"{}","views":[{{"name":"Review","statuses":["review"],"group":"status"}},{{"name":"Building","statuses":["doing"],"group":"status"}}]}}"#,
+        st["views_rev"].as_str().unwrap()
+    );
+    let (code, v) = p.post("/api/views", &body);
+    assert_eq!(code, 201, "{v}");
+    let st = p.state();
+    assert_eq!(st["views"][0]["statuses"], serde_json::json!(["review"]));
+    assert_eq!(st["views"][1]["statuses"], serde_json::json!(["doing"]));
+}
