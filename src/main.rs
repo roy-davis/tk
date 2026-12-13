@@ -1283,10 +1283,10 @@ fn close(id: &str, note: Option<String>, status: &str) -> Result<()> {
 
 fn context(full: bool, json: bool) -> Result<()> {
     // Silent outside a tk project, so the session hook never errors.
-    let Some((dir, shared)) = store::locate() else {
+    let Some((dir, source)) = store::locate() else {
         return Ok(());
     };
-    let shared_from = shared.then(|| project_root(&dir));
+    let shared_from = matches!(source, store::Source::Main).then(|| project_root(&dir));
     let s = Store::open_at(dir.clone())?;
     let g = s.graph()?;
     let doing: Vec<i64> = g.t.values().filter(|t| t.status == "doing").map(|t| t.id).collect();
@@ -1314,8 +1314,11 @@ fn context(full: bool, json: bool) -> Result<()> {
         return Ok(());
     }
     let mut out: Vec<String> = Vec::new();
-    if let Some(m) = &shared_from {
-        out.push(format!("Tickets: shared with the main checkout at {}.", m.display()));
+    match &source {
+        store::Source::Main => out.push(format!("Tickets: shared with the main checkout at {}.", project_root(&dir).display())),
+        store::Source::Own(Some(b)) => out.push(format!("Tickets: this worktree's own copy; changes land on branch {b}.")),
+        store::Source::Own(None) => out.push("Tickets: this worktree's own copy; changes land in this worktree.".into()),
+        store::Source::Here => {}
     }
     let p = s.problems()?;
     if !p.is_empty() {

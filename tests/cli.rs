@@ -112,6 +112,15 @@ impl Env {
         o.out
     }
 
+    /// A git repository on main whose main checkout has no .tk/ (it is moved aside).
+    fn repo_empty(&self) {
+        std::fs::rename(self.dir.join(".tk"), self.dir.join("home/tk-aside")).unwrap();
+        self.git(&["init", "-q", "-b", "main"]);
+        std::fs::write(self.dir.join("readme.txt"), "x\n").unwrap();
+        self.git(&["add", "readme.txt"]);
+        self.git(&["commit", "-qm", "base"]);
+    }
+
     /// A git repository on main with everything committed.
     fn repo(&self) {
         self.git(&["init", "-q", "-b", "main"]);
@@ -1475,7 +1484,7 @@ fn worktree_inside_the_main_checkout_uses_main_tickets() {
 }
 
 #[test]
-fn worktree_falls_back_without_main_tk() {
+fn worktree_shares_a_project_in_a_subfolder() {
     // The repository root has no .tk/; the project lives in app/.
     let e = Env::new();
     let repo = e.dir.join("repo");
@@ -1487,10 +1496,26 @@ fn worktree_falls_back_without_main_tk() {
     e.git_at(&repo, &["commit", "-qm", "base"]);
     let wt = e.dir.join("repo-wt");
     e.git_at(&repo, &["worktree", "add", "-q", "-b", "tk/b1", wt.to_str().unwrap()]);
-    e.in_wt(&wt.join("app"), &["note", "B1", "own copy"]);
-    assert!(std::fs::read_to_string(wt.join("app/.tk/tickets.jsonl")).unwrap().contains("own copy"));
-    assert!(!std::fs::read_to_string(repo.join("app/.tk/tickets.jsonl")).unwrap().contains("own copy"));
-    assert!(!e.in_wt(&wt.join("app"), &["context"]).contains("shared with the main checkout"));
+    // The project lives in app/ in both checkouts: the worktree uses the main checkout's app/.tk.
+    let copy = std::fs::read_to_string(wt.join("app/.tk/tickets.jsonl")).unwrap();
+    e.in_wt(&wt.join("app"), &["note", "B1", "shared"]);
+    assert!(std::fs::read_to_string(repo.join("app/.tk/tickets.jsonl")).unwrap().contains("shared"));
+    assert_eq!(std::fs::read_to_string(wt.join("app/.tk/tickets.jsonl")).unwrap(), copy);
+    let main_app = std::fs::canonicalize(repo.join("app")).unwrap();
+    assert!(e.in_wt(&wt.join("app/sub-does-not-exist-in-main").parent().unwrap(), &["context"])
+        .contains(&format!("Tickets: shared with the main checkout at {}.", main_app.display())));
+}
+
+#[test]
+fn worktree_says_when_it_uses_its_own_tickets() {
+    // A project folder that exists only on the branch: tk falls back to the worktree's copy,
+    // and tk context says so, naming the branch the changes land on.
+    let e = Env::new();
+    e.repo_empty();
+    let wt = e.worktree("x1", false);
+    e.run_in(&wt, &["init", "--no-claude"], None, &[]);
+    let out = e.in_wt(&wt, &["context"]);
+    assert!(out.contains("Tickets: this worktree's own copy; changes land on branch tk/x1."), "{out}");
 }
 
 #[test]

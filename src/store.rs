@@ -58,22 +58,47 @@ pub fn find_dir() -> Option<PathBuf> {
     locate().map(|(d, _)| d)
 }
 
-/// The `.tk/` to use, and whether it is shared from the main checkout. Inside a linked git
-/// worktree that is the main checkout's `.tk/`, so every worktree sees one set of tickets and
-/// the worktree's own checked-out copy is never written.
-pub fn locate() -> Option<(PathBuf, bool)> {
+/// Where the tickets in use come from.
+pub enum Source {
+    /// The current checkout: a main checkout, or no git at all.
+    Here,
+    /// The main checkout, seen from a linked worktree.
+    Main,
+    /// A linked worktree's own copy, because the main checkout has no matching `.tk/`.
+    /// Changes land on the worktree's branch (None on a detached HEAD).
+    Own(Option<String>),
+}
+
+/// The `.tk/` to use, and where it comes from. Inside a linked git worktree, tk looks in the
+/// main checkout first, at the same place relative to the checkout's top (so a project in a
+/// subfolder works too), walking up no further than the main checkout's top. Every worktree
+/// then sees one set of tickets, and the worktree's own checked-out copy is never written.
+pub fn locate() -> Option<(PathBuf, Source)> {
     let cwd = std::env::current_dir().ok()?;
-    if let Some(w) = crate::git::linked_worktree(&cwd) {
-        let dir = w.main.join(".tk");
-        if dir.is_dir() {
-            return Some((dir, true));
+    let wt = crate::git::linked_worktree(&cwd);
+    if let Some(w) = &wt
+        && let Ok(rel) = cwd.strip_prefix(&w.top)
+    {
+        let mut cur = w.main.join(rel);
+        loop {
+            let cand = cur.join(".tk");
+            if cand.is_dir() {
+                return Some((cand, Source::Main));
+            }
+            if cur == w.main || !cur.pop() {
+                break;
+            }
         }
     }
     let mut cur = cwd;
     loop {
         let cand = cur.join(".tk");
         if cand.is_dir() {
-            return Some((cand, false));
+            let source = match wt {
+                Some(w) => Source::Own(w.branch),
+                None => Source::Here,
+            };
+            return Some((cand, source));
         }
         if !cur.pop() {
             return None;

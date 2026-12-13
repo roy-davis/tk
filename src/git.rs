@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 /// A linked worktree: the main checkout it belongs to, and the branch it has checked out
 /// (None on a detached HEAD).
 pub struct Worktree {
+    /// The worktree's top folder (the one holding its `.git` file).
+    pub top: PathBuf,
     pub main: PathBuf,
     pub branch: Option<String>,
 }
@@ -34,5 +36,5 @@ pub fn linked_worktree(cwd: &Path) -> Option<Worktree> {
     let main = common.parent()?.to_path_buf();
     let head = fs::read_to_string(gitdir.join("HEAD")).ok()?;
     let branch = head.trim().strip_prefix("ref: refs/heads/").map(str::to_string);
-    Some(Worktree { main, branch })
+    Some(Worktree { top: cur, main, branch })
 }
