@@ -1502,8 +1502,10 @@ fn worktree_shares_a_project_in_a_subfolder() {
     assert!(std::fs::read_to_string(repo.join("app/.tk/tickets.jsonl")).unwrap().contains("shared"));
     assert_eq!(std::fs::read_to_string(wt.join("app/.tk/tickets.jsonl")).unwrap(), copy);
     let main_app = std::fs::canonicalize(repo.join("app")).unwrap();
-    assert!(e.in_wt(&wt.join("app/sub-does-not-exist-in-main").parent().unwrap(), &["context"])
-        .contains(&format!("Tickets: shared with the main checkout at {}.", main_app.display())));
+    // From a folder that exists only on the branch, tk walks up the main checkout to app/.tk.
+    let only_here = wt.join("app/new-module");
+    std::fs::create_dir_all(&only_here).unwrap();
+    assert!(e.in_wt(&only_here, &["context"]).contains(&format!("Tickets: shared with the main checkout at {}.", main_app.display())));
 }
 
 #[test]
