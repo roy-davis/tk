@@ -1632,3 +1632,43 @@ fn context_lists_in_review_with_branches() {
     assert_eq!(j["in_review"][0]["branch"], "tk/c1");
     assert_eq!(j["in_progress"][0]["branch"], "tk/b1");
 }
+
+fn git_out(cwd: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into()
+}
+
+#[test]
+fn parallel_loop_never_touches_tickets_on_branches() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.ok(&["add", "Egg count", "--code", "C1"]);
+    e.repo();
+    // Two builders, each in its own worktree.
+    let mut wts = Vec::new();
+    for (code, name) in [("B1", "b1"), ("C1", "c1")] {
+        let wt = e.worktree(name, false);
+        e.in_wt(&wt, &["start", code]);
+        std::fs::write(wt.join(format!("{name}.txt")), "built\n").unwrap();
+        e.git_at(&wt, &["add", "-A"]);
+        e.git_at(&wt, &["commit", "-qm", &format!("Build {code}")]);
+        e.in_wt(&wt, &["review", code, "--note", "built"]);
+        let changed = git_out(&wt, &["diff", "main", "--name-only"]);
+        assert!(!changed.contains(".tk/"), "{name} changed tickets on its branch: {changed}");
+        wts.push(wt);
+    }
+    // Merge one branch at a time: rebase onto main, fast-forward, done, commit the tickets.
+    for ((code, name), wt) in [("B1", "b1"), ("C1", "c1")].into_iter().zip(&wts) {
+        e.git_at(wt, &["rebase", "-q", "main"]);
+        e.git(&["merge", "-q", "--ff-only", &format!("tk/{name}")]);
+        e.ok(&["done", code]);
+        e.git(&["commit", "-qm", &format!("tk: {code} done"), "--", ".tk/tickets.jsonl"]);
+    }
+    assert!(e.ok(&["check"]).contains("No problems"), "{}", e.ok(&["check"]));
+    let all = e.ok(&["list", "--all"]);
+    assert_eq!(codes(&e.ok(&["list", "--status", "done"])), vec!["B1", "C1"], "{all}");
+    assert!(e.ok(&["show", "C1"]).contains("branch: tk/c1"));
+    assert_eq!(git_out(&e.dir, &["status", "--porcelain"]), "", "main checkout is clean");
+    assert!(e.dir.join("b1.txt").exists() && e.dir.join("c1.txt").exists());
+}
