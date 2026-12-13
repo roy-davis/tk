@@ -65,6 +65,8 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 
 /* List */
 .group { margin-bottom: 6px; }
+.tagchip { color: var(--muted); }
+.side-item .tg { width: 14px; text-align: center; color: var(--muted); font-weight: 600; }
 .ghead { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px; background: var(--band); border: 0; border-radius: 8px; cursor: pointer; text-align: left; }
 .ghead .chev { color: var(--muted); width: 10px; display: grid; place-items: center; transition: transform .12s; }
 .group.closed .chev { transform: rotate(-90deg); }
@@ -244,7 +246,7 @@ const NS = "http://www.w3.org/2000/svg";
 let S = null, byId = new Map(), openId = null, openStamp = null, tab = "tickets";
 const TOKEN = document.querySelector('meta[name="tk-token"]').content;
 let formOpen = false, formDirty = false;
-const F = { milestone: "", kind: "", assignee: "", q: "" };
+const F = { milestone: "", kind: "", assignee: "", tag: "", q: "" };
 const collapsed = new Set(JSON.parse(localStorage.getItem("tk-collapsed") || '["done","cancelled"]'));
 
 function el(tag, attrs, ...kids) {
@@ -337,6 +339,7 @@ function renderChips() {
   const chips = [];
   if (F.milestone) chips.push(["milestone", F.milestone === "—" ? "No milestone" : "Milestone " + F.milestone]);
   if (F.kind) chips.push(["kind", "Kind " + F.kind]);
+  if (F.tag) chips.push(["tag", "Tag " + F.tag]);
   if (F.assignee) chips.push(["assignee", "For " + F.assignee]);
   $("fchips").replaceChildren(...chips.map(([k, label]) => el("span", { class: "fchip" }, label,
     el("button", { type: "button", "aria-label": "Remove filter", onclick: () => { F[k] = ""; render(); } }, "×"))));
@@ -345,6 +348,7 @@ function renderChips() {
 function matches(t) {
   if (F.milestone && (t.milestone || "—") !== F.milestone) return false;
   if (F.kind && t.kind !== F.kind) return false;
+  if (F.tag && !(t.tags || []).includes(F.tag)) return false;
   if (F.assignee && who(t).toLowerCase() !== F.assignee.toLowerCase()) return false;
   if (F.q) { const q = F.q.toLowerCase(); if (!(t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.num.includes(q))) return false; }
   return true;
@@ -383,6 +387,7 @@ function chipsFor(t) {
   }
   if (t.milestone && !F.milestone) out.push(el("span", { class: "chip", title: "Milestone" }, diamond(0), t.milestone));
   if (t.kind) out.push(el("span", { class: "chip" }, el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind));
+  for (const g of t.tags || []) if (g !== F.tag) out.push(el("span", { class: "chip tagchip", title: "Tag" }, "#", g));
   return out;
 }
 
@@ -503,6 +508,8 @@ function renderSide() {
 
   const kinds = new Map();
   for (const t of S.tickets) if (t.kind) kinds.set(t.kind, (kinds.get(t.kind) || 0) + 1);
+  const tagCounts = new Map();
+  for (const t of S.tickets) for (const g of t.tags || []) tagCounts.set(g, (tagCounts.get(g) || 0) + 1);
   // Assignees: Claude plus each person, counting unfinished and ready tickets. Names match case-insensitively.
   const people = new Map([["Claude", { open: 0, ready: 0 }]]);
   for (const t of S.tickets) {
@@ -533,7 +540,11 @@ function renderSide() {
     kinds.size ? el("div", { class: "card" }, cardHead("Kinds", "kind"),
       [...kinds.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) =>
         el("button", { class: "side-item" + (F.kind === k ? " on" : ""), type: "button", onclick: () => { F.kind = F.kind === k ? "" : k; tab = "tickets"; render(); } },
-          el("span", { class: "kd", style: `background:${kindColor(k)}` }), el("span", { class: "nm" }, k), el("span", { class: "pc" }, n)))) : null].filter(Boolean));
+          el("span", { class: "kd", style: `background:${kindColor(k)}` }), el("span", { class: "nm" }, k), el("span", { class: "pc" }, n)))) : null,
+    tagCounts.size ? el("div", { class: "card" }, cardHead("Tags", "tag"),
+      [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([g, n]) =>
+        el("button", { class: "side-item" + (F.tag === g ? " on" : ""), type: "button", onclick: () => { F.tag = F.tag === g ? "" : g; tab = "tickets"; render(); } },
+          el("span", { class: "tg" }, "#"), el("span", { class: "nm" }, g), el("span", { class: "pc" }, n)))) : null].filter(Boolean));
 }
 
 // Who does a ticket: a person's name, or Claude when nobody is named.
@@ -693,7 +704,7 @@ async function openTicket(id, quiet, force) {
     el("div", { class: "hd" }, el("span", {}, S.project), el("span", {}, "›"), el("span", {}, t.name),
       el("span", { style: "margin-left:auto" }),
       S.edit ? el("button", { class: "subbtn", type: "button", onclick: () => openForm({}, t) }, "Edit") : null,
-      S.edit ? el("button", { class: "subbtn", type: "button", onclick: () => openForm({ parent: t.id, milestone: t.milestone, kind: t.kind, project: t.project, assignee: t.assignee }) }, "New sub-ticket") : null,
+      S.edit ? el("button", { class: "subbtn", type: "button", onclick: () => openForm({ parent: t.id, milestone: t.milestone, kind: t.kind, project: t.project, assignee: t.assignee, tags: t.tags }) }, "New sub-ticket") : null,
       el("button", { class: "x", type: "button", "aria-label": "Close", style: "margin-left:0", onclick: closePeek }, "×")),
     el("h2", { id: "p-title" }, bare(t)),
     el("div", { class: "props" },
@@ -704,6 +715,7 @@ async function openTicket(id, quiet, force) {
       l === "ready" && (S.why || {})[t.id]?.length && !t.assignee ? prop("Order", el("span", {}, S.next?.first === t.id && !S.next.tied.length ? "Up next: " : S.next?.tied.includes(t.id) ? "Claude will ask: " : "", (S.why[t.id]).join(", "))) : null,
       prop("Assignee", personAv(who(t), 18), who(t), t.assignee ? el("span", { style: "color:var(--muted)" }, "· agents skip this ticket") : null),
       t.kind ? prop("Kind", el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind) : null,
+      t.tags?.length ? prop("Tags", t.tags.map((g) => el("span", { class: "chip tagchip" }, "#", g))) : null,
       t.project ? prop("Project", t.project) : null,
       t.parent_id != null ? prop("Parent", nameOf(t.parent_id)) : null,
       prop("Created", el("span", { title: when(t.created_at) }, ago(t.created_at))),
@@ -823,6 +835,8 @@ function openForm(preset = {}, ed = null) {
   const assignee = inp("f-assignee", { list: "dl-people", value: from.assignee || "Claude", spellcheck: "false" });
   const peopleNames = ["Claude", ...new Set(S.tickets.map((t) => t.assignee).filter(Boolean))];
   const project = inp("f-project", { list: "dl-proj", value: from.project || "" });
+  const tags = inp("f-tags", { list: "dl-tags", value: (from.tags || []).join(", "), spellcheck: "false", placeholder: "e.g. auth, billing" });
+  const tagNames = [...new Set(S.tickets.flatMap((t) => t.tags || []))].sort();
   const priority = el("select", { id: "f-priority" }, ["urgent", "high", "normal", "low"].map((p) =>
     el("option", { value: p, selected: (from.priority || "normal") === p }, PRI_NAME[p])));
   const picked = el("div", { class: "picked" });
@@ -850,6 +864,8 @@ function openForm(preset = {}, ed = null) {
     el("div", { class: "field" }, el("label", { for: "f-parent" }, "Parent", el("span", { class: "opt" }, " (optional)")), parent),
     el("div", { class: "field" }, el("label", { for: "f-milestone" }, "Milestone", el("span", { class: "opt" }, " (optional)")), milestone, list("dl-ms", uniq("milestone"))),
     el("div", { class: "field" }, el("label", { for: "f-kind" }, "Kind", el("span", { class: "opt" }, " (optional)")), kind, list("dl-kind", uniq("kind"))),
+    el("div", { class: "field" }, el("label", { for: "f-tags" }, "Tags", el("span", { class: "opt" }, " (optional)")), tags, list("dl-tags", tagNames),
+      el("div", { class: "help" }, "Comma-separated, such as a domain: auth, billing.")),
     el("div", { class: "full field" }, el("label", { for: "f-block" }, "Blocked by", el("span", { class: "opt" }, " (optional)")), picked, pick,
       el("div", { class: "help" }, "Tickets that must be done before this one can start.")),
     uniq("project").length ? el("div", { class: "field" }, el("label", { for: "f-project" }, "Project", el("span", { class: "opt" }, " (optional)")), project, list("dl-proj", uniq("project"))) : null,
@@ -869,7 +885,7 @@ function openForm(preset = {}, ed = null) {
     }
     submit.disabled = true; submit.textContent = ed ? "Saving…" : "Creating…";
     const payload = { title: title.value, code: code.value, parent: parent.value, milestone: milestone.value, kind: kind.value, assignee: assignee.value, priority: priority.value,
-      project: project.value, blocked_by: blockers.map(String), body: body.value };
+      project: project.value, tags: tags.value.split(","), blocked_by: blockers.map(String), body: body.value };
     try {
       const j = await api(ed ? `/api/ticket/${ed.id}/edit` : "/api/tickets", payload);
       formOpen = false; formDirty = false;

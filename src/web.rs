@@ -279,7 +279,7 @@ fn edit(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
         assignee: text(&v, "assignee"),
         priority: text(&v, "priority"),
         body: text(&v, "body").map(clean_body),
-        tags: None,
+        tags: list(&v, "tags")?,
         blocked_by: list(&v, "blocked_by")?,
     };
     let mut s = open_store(dir)?;
@@ -303,7 +303,7 @@ fn add_ticket(dir: &Path, raw: &[u8]) -> Reply {
         assignee: text("assignee"),
         priority: text("priority"),
         blocked_by,
-        tags: Vec::new(),
+        tags: list(&v, "tags")?.unwrap_or_default(),
         body: clean_body(text("body").unwrap_or_default()),
     };
     if new.title.trim().is_empty() {
@@ -381,7 +381,7 @@ fn state(dir: &Path) -> std::result::Result<Value, (u16, String)> {
         let blocked_by: Vec<i64> = if unfinished(&t.status) { g.active_blockers(*id) } else { Vec::new() };
         tickets.push(json!({
             "id": id, "num": g.num(*id), "name": g.name(*id), "code": t.code, "title": t.title,
-            "status": t.status, "kind": t.kind, "project": t.project, "milestone": t.milestone, "assignee": t.assignee,
+            "status": t.status, "kind": t.kind, "project": t.project, "milestone": t.milestone, "assignee": t.assignee, "tags": t.tags,
             "priority": t.priority.as_deref().unwrap_or("normal"),
             "parent_id": t.parent_id, "ready": ready, "blocked": blocked, "blocked_by": blocked_by,
             "open_children": g.open_children(*id), "children": g.children_of(*id),

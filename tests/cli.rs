@@ -1254,3 +1254,50 @@ fn tags_filter_show_json_and_search() {
     assert_eq!(j["tags"], serde_json::json!([]));
     assert_eq!(codes(&e.ok(&["search", "auth"])), vec!["L1"]);
 }
+
+/// A running tk serve and what a page request needs: port, host and the page's token.
+struct Page {
+    _server: Server,
+    port: u16,
+    host: String,
+    origin: String,
+    token: String,
+}
+
+impl Page {
+    fn open(e: &Env, extra: &[&str]) -> Page {
+        let (server, port, _) = start_server(e, extra);
+        let host = format!("127.0.0.1:{port}");
+        let (_, page) = http(port, "GET", "/", &host);
+        let token = page.split("name=\"tk-token\" content=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        Page { _server: server, port, origin: format!("http://{host}"), host, token }
+    }
+    fn state(&self) -> serde_json::Value {
+        let (code, body) = http(self.port, "GET", "/api/state", &self.host);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+    fn post(&self, path: &str, body: &str) -> (u16, serde_json::Value) {
+        let h = [("Host", self.host.as_str()), ("Origin", self.origin.as_str()), ("Content-Type", "application/json"), ("X-TK-Token", self.token.as_str())];
+        post_to(self.port, path, &h, body)
+    }
+}
+
+#[test]
+fn serve_reads_and_writes_tags() {
+    let e = Env::new();
+    let p = Page::open(&e, &[]);
+    let (code, v) = p.post("/api/tickets", r#"{"title":"Login fix","tags":["Auth","billing"]}"#);
+    assert_eq!(code, 201, "{v}");
+    let id = v["id"].as_i64().unwrap();
+    let st = p.state();
+    let t = st["tickets"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
+    assert_eq!(t["tags"], serde_json::json!(["auth", "billing"]));
+    let (code, v) = p.post(&format!("/api/ticket/{id}/edit"), r#"{"tags":[]}"#);
+    assert_eq!(code, 201, "{v}");
+    let st = p.state();
+    assert_eq!(st["tickets"][0]["tags"], serde_json::json!([]));
+    let (code, v) = p.post("/api/tickets", r#"{"title":"Bad","tags":["two words"]}"#);
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("must not contain spaces"), "{v}");
+}
