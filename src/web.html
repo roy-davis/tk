@@ -80,6 +80,10 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .group.closed .chev { transform: rotate(-90deg); }
 .ghead .gname { font-weight: 550; }
 .ghead .gcount { color: var(--muted); }
+.ghead .gprog { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.ghead .gbar { width: 90px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; display: inline-block; }
+.ghead .gbar span { display: block; height: 100%; background: var(--done); }
+.ghead .tg { width: 14px; text-align: center; color: var(--muted); font-weight: 600; }
 .group.closed .rows { display: none; }
 .rows { padding: 2px 0; }
 /* Tickets view: expanded groups share the height of the list (layoutGroups sets each
@@ -483,7 +487,7 @@ function chipsFor(t) {
     const d = kids.filter((k) => k.status === "done").length;
     out.push(el("span", { class: "chip", title: `${d} of ${kids.length} sub-tickets done` }, ring(d, kids.length), `${d}/${kids.length}`));
   }
-  if (t.milestone && !F.milestone) out.push(el("span", { class: "chip", title: "Milestone" }, diamond(0), t.milestone));
+  if (t.milestone && !F.milestone && F.group !== "milestone") out.push(el("span", { class: "chip", title: "Milestone" }, diamond(0), t.milestone));
   if (t.kind) out.push(el("span", { class: "chip" }, el("span", { class: "kd", style: `background:${kindColor(t.kind)}` }), t.kind));
   for (const g of t.tags || []) if (g !== F.tag) out.push(el("span", { class: "chip tagchip", title: "Tag" }, "#", g));
   return out;
@@ -523,16 +527,44 @@ function groupRows(members) {
   return out;
 }
 
+// The order rows take within a group: by status lane, then as each status group sorts them
+// (in progress by last change, ready in tk next order, closed by most recently closed).
+function rowOrder(a, b) {
+  const la = lane(a), lb = lane(b);
+  if (la !== lb) return LANES.indexOf(la) - LANES.indexOf(lb);
+  if (la === "done" || la === "cancelled") return (b.closed_at || "").localeCompare(a.closed_at || "");
+  if (la === "doing") return (b.updated_at || "").localeCompare(a.updated_at || "");
+  if (la === "ready" && S.next_order) { const at = new Map(S.next_order.map((id, i) => [id, i])); return (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9); }
+  return a.id - b.id;
+}
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+// The groups to show for the visible tickets ts. Milestone and tag groups carry progress over
+// every ticket the filters pick except the Statuses filter, so hiding Done keeps real progress.
+function groupsFor(ts) {
+  if (F.group === "status")
+    return GROUPS.map(([key, label]) => ({ key, label, icon: glyph(key), members: ts.filter((t) => lane(t) === key).sort(rowOrder), progress: null }))
+      .filter((g) => g.members.length);
+  const byMs = F.group === "milestone";
+  const keysOf = (t) => byMs ? [t.milestone || "—"] : (t.tags?.length ? t.tags : ["—"]);
+  const names = [...new Set(S.tickets.flatMap(keysOf))].filter((n) => n !== "—").sort(byMs ? natural : (a, b) => a.localeCompare(b));
+  names.push("—");
+  const scope = S.tickets.filter(matchesIgnoringStatus);
+  return names.map((n) => {
+    const inGroup = (t) => keysOf(t).includes(n);
+    const counted = scope.filter((t) => inGroup(t) && t.status !== "cancelled");
+    const done = counted.filter((t) => t.status === "done").length;
+    const pct = counted.length ? Math.round(100 * done / counted.length) : 0;
+    const label = n === "—" ? (byMs ? "No milestone" : "No tag") : n;
+    const icon = byMs ? (n === "—" ? glyph("open", 14) : diamond(pct)) : el("span", { class: "tg" }, "#");
+    return { key: (byMs ? "m:" : "t:") + n, label, icon, members: ts.filter(inGroup).sort(rowOrder), progress: { done, n: counted.length, pct } };
+  }).filter((g) => g.members.length);
+}
+
 function renderList() {
   loadFolds();
   const ts = S.tickets.filter(matches);
-  const groups = GROUPS.map(([key, label]) => {
-    const members = ts.filter((t) => lane(t) === key);
-    if (key === "done" || key === "cancelled") members.sort((a, b) => (b.closed_at || "").localeCompare(a.closed_at || ""));
-    else if (key === "doing") members.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
-    else if (key === "ready" && S.next_order) { const at = new Map(S.next_order.map((id, i) => [id, i])); members.sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)); }
-    return [key, label, members];
-  }).filter(([, , m]) => m.length);
+  const groups = groupsFor(ts);
   if (!groups.length) {
     $("main").className = "";
     $("main").replaceChildren(el("div", { class: "empty" }, S.tickets.length ? "No tickets match the filters." : "No tickets yet. Run tk add \"<title>\", or ask the tk-planner agent for a plan."));
@@ -541,9 +573,11 @@ function renderList() {
   // Keep each group's scroll position across the 5-second refresh.
   const kept = new Map([...document.querySelectorAll("main.groups .group")].map((g) => [g.dataset.key, g.querySelector(".rows").scrollTop]));
   $("main").className = "groups";
-  $("main").replaceChildren(...groups.map(([key, label, members]) => { const rows = groupRows(members); return el("section", { class: "group" + (collapsed.has(key) ? " closed" : ""), "data-key": key },
+  $("main").replaceChildren(...groups.map(({ key, label, icon, members, progress }) => { const rows = groupRows(members); return el("section", { class: "group" + (collapsed.has(key) ? " closed" : ""), "data-key": key },
     el("button", { class: "ghead", type: "button", "aria-expanded": String(!collapsed.has(key)), onclick: () => toggleFold(key) },
-      el("span", { class: "chev" }, svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]])), glyph(key), el("span", { class: "gname" }, label), el("span", { class: "gcount" }, members.length)),
+      el("span", { class: "chev" }, svg(10, [["path", { d: "M3 5.5 8 10.5 13 5.5", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }]])), icon, el("span", { class: "gname" }, label), el("span", { class: "gcount" }, members.length),
+      progress ? el("span", { class: "gprog", title: `${progress.done} of ${progress.n} done` },
+        el("span", { class: "gbar" }, el("span", { style: `width:${progress.pct}%` })), `${progress.pct}% of ${progress.n}`) : null),
     el("div", { class: "rows" }, rows)); }));
   layoutGroups(kept);
 }
