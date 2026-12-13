@@ -122,7 +122,7 @@ enum Cmd {
     },
     /// Open and doing tickets (--all adds done and cancelled)
     List {
-        /// open, doing, done, cancelled, blocked or ready
+        /// open, doing, review, done, cancelled, blocked or ready
         #[arg(long)]
         status: Option<String>,
         #[command(flatten)]
@@ -223,6 +223,13 @@ enum Cmd {
     Start { id: String },
     /// Add the note if given, then set done (refused while blocked or with open sub-tickets)
     Done {
+        id: String,
+        /// "-" reads standard input
+        #[arg(long, allow_hyphen_values = true)]
+        note: Option<String>,
+    },
+    /// Add the note if given, then set in review: built, waiting to be merged (from doing only)
+    Review {
         id: String,
         /// "-" reads standard input
         #[arg(long, allow_hyphen_values = true)]
@@ -421,8 +428,17 @@ pub fn apply_status(c: &Connection, g: &Graph, id: i64, status: &str) -> Result<
     if !STATUSES.contains(&status) {
         return Err(fail!("Unknown status \"{status}\". Use one of: {}.", STATUSES.join(", ")));
     }
-    if g.get(id).status == status {
+    let now = g.get(id).status.as_str();
+    if now == status {
         return Ok(());
+    }
+    if status == "review" && now != "doing" {
+        let name = g.name(id);
+        return Err(if now == "open" {
+            fail!("{name} is open. Run tk start {name} first.")
+        } else {
+            fail!("{name} is {now}. Run tk reopen {name} first.")
+        });
     }
     if (status == "doing" || status == "done") && !g.active_blockers(id).is_empty() {
         return Err(blocked_error(g, id));
@@ -516,7 +532,7 @@ pub fn in_progress_warning(g: &Graph, busy: &[i64]) -> Option<String> {
 /// and a parent that is still done.
 pub fn reopen_warning(g: &Graph, id: i64) -> Option<String> {
     let mut parts = Vec::new();
-    let built: Vec<i64> = g.blocked_by_this(id).iter().copied().filter(|x| matches!(g.get(*x).status.as_str(), "done" | "doing")).collect();
+    let built: Vec<i64> = g.blocked_by_this(id).iter().copied().filter(|x| matches!(g.get(*x).status.as_str(), "done" | "doing" | "review")).collect();
     if !built.is_empty() {
         let list: Vec<String> = built.iter().map(|x| format!("{} ({})", g.name(*x), g.get(*x).status)).collect();
         let names: Vec<String> = built.iter().map(|x| g.name(*x)).collect();
@@ -921,7 +937,7 @@ fn run(cmd: Cmd) -> Result<()> {
             let (_s, g) = open_read()?;
             if let Some(s) = &status
                 && !STATUSES.contains(&s.as_str()) && s != "blocked" && s != "ready" {
-                    return Err(fail!("Unknown status {s}. Use open, doing, done, cancelled, blocked or ready."));
+                    return Err(fail!("Unknown status {s}. Use open, doing, review, done, cancelled, blocked or ready."));
                 }
             let ids: Vec<i64> = g
                 .t
@@ -1059,6 +1075,7 @@ fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Done { id, note } => close(&id, note, "done"),
+        Cmd::Review { id, note } => close(&id, note, "review"),
         Cmd::Cancel { id, note } => close(&id, note, "cancelled"),
         Cmd::Reopen { id } => {
             let mut s = Store::open()?;

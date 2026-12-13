@@ -1492,3 +1492,42 @@ fn worktree_falls_back_without_main_tk() {
     assert!(!std::fs::read_to_string(repo.join("app/.tk/tickets.jsonl")).unwrap().contains("own copy"));
     assert!(!e.in_wt(&wt.join("app"), &["context"]).contains("shared with the main checkout"));
 }
+
+#[test]
+fn review_sits_between_doing_and_done() {
+    let e = Env::new();
+    e.chain(); // A1 blocks B1
+    assert!(e.fails(&["review", "A1"]).contains("A1 is open. Run tk start A1 first."));
+    e.ok(&["start", "A1"]);
+    let out = e.run_in(&e.dir, &["review", "A1", "--note", "-"], Some("built it; 12 tests"), &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert!(out.out.contains("review"), "{}", out.out);
+    assert!(e.ok(&["show", "A1"]).contains("built it; 12 tests"));
+    assert!(e.ok(&["list"]).contains("review"), "the default list shows tickets in review");
+    assert_eq!(codes(&e.ok(&["list", "--status", "review"])), vec!["A1"]);
+    assert!(!e.ok(&["ready"]).contains("B1"), "B1 waits until A1 is done");
+    e.ok(&["start", "A1"]); // review sends it back
+    assert_eq!(codes(&e.ok(&["list", "--status", "doing"])), vec!["A1"]);
+    e.ok(&["review", "A1"]);
+    e.ok(&["done", "A1"]);
+    assert!(e.ok(&["ready"]).contains("B1"));
+    assert!(e.fails(&["review", "A1"]).contains("A1 is done. Run tk reopen A1 first."));
+    e.ok(&["reopen", "A1"]);
+    e.ok(&["start", "A1"]);
+    e.ok(&["review", "A1"]);
+    e.ok(&["reopen", "A1"]);
+    assert_eq!(codes(&e.ok(&["list", "--status", "open"]))[0], "A1");
+    assert!(e.fails(&["list", "--status", "nope"]).contains("Use open, doing, review, done, cancelled, blocked or ready."));
+}
+
+#[test]
+fn reopen_warns_about_work_in_review() {
+    let e = Env::new();
+    e.chain(); // A1 blocks B1
+    e.ok(&["start", "A1"]);
+    e.ok(&["done", "A1"]);
+    e.ok(&["start", "B1"]);
+    e.ok(&["review", "B1"]);
+    let o = e.run(&["reopen", "A1"]);
+    assert!(o.err.contains("B1 (review)"), "{}", o.err);
+}

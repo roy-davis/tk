@@ -40,7 +40,7 @@ macro_rules! fail {
     ($($arg:tt)*) => { $crate::model::Fail(format!($($arg)*)) };
 }
 
-pub const STATUSES: [&str; 4] = ["open", "doing", "done", "cancelled"];
+pub const STATUSES: [&str; 5] = ["open", "doing", "review", "done", "cancelled"];
 
 // Fields are declared in alphabetical order so serialised JSON has sorted keys.
 
@@ -173,7 +173,7 @@ pub struct Rank {
 }
 
 pub fn unfinished(status: &str) -> bool {
-    status == "open" || status == "doing"
+    status == "open" || status == "doing" || status == "review"
 }
 
 /// All tickets plus the indexes needed to answer "blocked" and "ready".

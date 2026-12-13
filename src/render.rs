@@ -20,6 +20,7 @@ fn paint(s: &str, code: &str) -> String {
 fn status_color(status: &str) -> &'static str {
     match status {
         "doing" => "33",
+        "review" => "36",
         "done" => "32",
         "cancelled" => "2",
         _ => "",
