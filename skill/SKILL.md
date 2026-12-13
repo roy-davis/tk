@@ -58,7 +58,7 @@ Reading:
 | Command | Use |
 | --- | --- |
 | `tk context` | Session start summary (the hook already ran it) |
-| `tk next` | Next ready ticket in full, with why, or **Choose:** when it is the user's call |
+| `tk next [--tag t]` | Next ready ticket in full, with why, or **Choose:** when it is the user's call |
 | `tk ready [--project p] [--milestone m] [--kind k] [--tag t]` | Ready tickets, one line each |
 | `tk show B1 [--notes all]` | One ticket: body, blockers, sub-tickets, latest 5 notes |
 | `tk tree [B1]` | Parent and sub-ticket hierarchy |

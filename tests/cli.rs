@@ -1249,6 +1249,8 @@ fn tags_filter_show_json_and_search() {
     e.ok(&["add", "Untagged", "--code", "U1"]);
     assert_eq!(codes(&e.ok(&["list", "--tag", "Auth"])), vec!["L1"]);
     assert_eq!(codes(&e.ok(&["ready", "--tag", "billing"])), vec!["L1", "I1"]);
+    let n = e.ok(&["next", "--tag", "auth"]);
+    assert!(n.contains("Login fix") && !n.contains("Invoice PDF"), "{n}");
     assert!(e.ok(&["show", "L1"]).contains("tags: auth, billing"));
     let j: serde_json::Value = serde_json::from_str(&e.ok(&["show", "U1", "--json"])).unwrap();
     assert_eq!(j["tags"], serde_json::json!([]));

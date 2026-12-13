@@ -113,6 +113,9 @@ enum Cmd {
         /// Whose ticket: a person's name, or "all". Default: the agent's
         #[arg(long)]
         assignee: Option<String>,
+        /// Only tickets with this tag
+        #[arg(long)]
+        tag: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -885,9 +888,9 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Next { assignee, json } => {
+        Cmd::Next { assignee, tag, json } => {
             let (_s, g) = open_read()?;
-            let f = Filters { project: None, milestone: None, kind: None, tag: None, assignee };
+            let f = Filters { project: None, milestone: None, kind: None, tag, assignee };
             let ids = ready_ids(&g, &f);
             let tied = g.tied_with_first(&ids);
             match ids.first() {
