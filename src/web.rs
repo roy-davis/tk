@@ -222,11 +222,14 @@ fn change_status(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
     let v = parse(raw)?;
     let status = text(&v, "status").unwrap_or_default();
     let note = text(&v, "note").map(clean_body).filter(|n| !n.is_empty());
+    // Undo of a move to open passes back the branch the ticket was held on.
+    let branch = text(&v, "branch").map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     let mut s = open_store(dir)?;
-    let ((id, before), g) = s
+    let ((id, before, before_branch), g) = s
         .write(|c, g| {
             let id = g.resolve(raw_id)?;
             let before = g.get(id).status.clone();
+            let before_branch = g.get(id).branch.clone();
             let waiting = g.active_blockers(id);
             if (status == "doing" || status == "done") && before != status && !waiting.is_empty() {
                 let names: Vec<String> = waiting.iter().map(|b| g.name(*b)).collect();
@@ -236,10 +239,15 @@ fn change_status(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
                 ));
             }
             crate::apply_status(c, g, id, &status)?;
+            if let Some(b) = &branch
+                && (status == "doing" || status == "review")
+            {
+                c.execute("UPDATE tickets SET branch=?1 WHERE id=?2", rusqlite::params![b, id])?;
+            }
             if let Some(n) = &note {
                 crate::add_note_as(c, id, n, &crate::model::now(), "human")?;
             }
-            Ok((id, before))
+            Ok((id, before, before_branch))
         })
         .map_err(|e| (400, e.0))?;
     let reopened = !unfinished(&before) && unfinished(&g.get(id).status);
@@ -253,7 +261,7 @@ fn change_status(dir: &Path, raw_id: &str, raw: &[u8]) -> Reply {
     .flatten()
     .collect::<Vec<_>>();
     let warning = (!warning.is_empty()).then(|| warning.join(" "));
-    Ok(json!({ "id": id, "name": g.name(id), "status": g.get(id).status, "before": before, "warning": warning }))
+    Ok(json!({ "id": id, "name": g.name(id), "status": g.get(id).status, "before": before, "before_branch": before_branch, "warning": warning }))
 }
 
 /// POST /api/ticket/<id>/note {body}: a note by the human author.

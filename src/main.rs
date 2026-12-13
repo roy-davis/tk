@@ -494,7 +494,7 @@ fn check_structure(c: &Connection, before: &Graph, id: i64) -> Result<Vec<i64>> 
                 let (n, b) = (g.name(x), g.name(new[0]));
                 return Err(fail!("{n} is done, so it cannot wait for {b} now. Run tk reopen {n} first if it needs {b}."));
             }
-            "doing" => busy.push(x),
+            "doing" | "review" => busy.push(x),
             _ => {}
         }
     }
@@ -515,18 +515,28 @@ pub fn in_progress_warning(g: &Graph, busy: &[i64]) -> Option<String> {
     if busy.is_empty() {
         return None;
     }
-    let names: Vec<String> = busy.iter().map(|x| g.name(*x)).collect();
-    let mut blockers: Vec<i64> = Vec::new();
-    for x in busy {
-        for b in g.active_blockers(*x) {
-            if !blockers.contains(&b) {
-                blockers.push(b);
+    // In progress: stop work. In review: built already, so hold the merge instead.
+    let mut parts = Vec::new();
+    for (status, what) in [("doing", "already in progress"), ("review", "in review")] {
+        let these: Vec<i64> = busy.iter().copied().filter(|x| g.get(*x).status == status).collect();
+        if these.is_empty() {
+            continue;
+        }
+        let names: Vec<String> = these.iter().map(|x| g.name(*x)).collect();
+        let mut blockers: Vec<i64> = Vec::new();
+        for x in &these {
+            for b in g.active_blockers(*x) {
+                if !blockers.contains(&b) {
+                    blockers.push(b);
+                }
             }
         }
+        let blockers: Vec<String> = blockers.iter().map(|x| g.name(*x)).collect();
+        let (verb, it) = if these.len() == 1 { ("is", "it") } else { ("are", "them") };
+        let action = if status == "doing" { format!("Stop work on {it}") } else { format!("Don't merge {it}") };
+        parts.push(format!("{} {verb} {what}. {action} until {} is done.", names.join(", "), blockers.join(", ")));
     }
-    let blockers: Vec<String> = blockers.iter().map(|x| g.name(*x)).collect();
-    let (verb, it) = if busy.len() == 1 { ("is", "it") } else { ("are", "them") };
-    Some(format!("{} {verb} already in progress. Stop work on {it} until {} is done.", names.join(", "), blockers.join(", ")))
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// After reopening a ticket: the note naming finished or started work that depends on it,
@@ -917,8 +927,9 @@ fn run(cmd: Cmd) -> Result<()> {
                 println!("{}", render::list_json(&g, &ids));
             } else if ids.is_empty() {
                 let doing = g.t.values().filter(|t| t.status == "doing").count();
+                let review = g.t.values().filter(|t| t.status == "review").count();
                 let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
-                println!("No ready tickets. {doing} in progress, {blocked} blocked. Run tk list to see them.");
+                println!("No ready tickets. {doing} in progress, {review} in review, {blocked} blocked. Run tk list to see them.");
             } else {
                 render::print_capped(&g, &ids, limit, NARROW);
             }
@@ -951,8 +962,10 @@ fn run(cmd: Cmd) -> Result<()> {
                 None => {
                     let doing: Vec<String> = g.t.values().filter(|t| t.status == "doing").map(|t| g.name(t.id)).collect();
                     let blocked = g.t.keys().filter(|i| g.is_blocked(**i)).count();
+                    let review: Vec<String> = g.t.values().filter(|t| t.status == "review").map(|t| g.name(t.id)).collect();
                     let d = if doing.is_empty() { "none".into() } else { doing.join(", ") };
-                    println!("No ready tickets. In progress: {d}. Blocked: {blocked}. Run tk list to see them.");
+                    let r = if review.is_empty() { String::new() } else { format!(" In review: {}.", review.join(", ")) };
+                    println!("No ready tickets. In progress: {d}.{r} Blocked: {blocked}. Run tk list to see them.");
                 }
             }
             Ok(())
@@ -1231,7 +1244,12 @@ fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::Skill { cmd: SkillCmd::Install { project } } => {
             let base = if project {
-                let root = store::find_dir().map(|d| project_root(&d)).unwrap_or(std::env::current_dir()?);
+                // Skill files are source, not tickets: in a linked worktree they go in the worktree.
+                let cwd = std::env::current_dir()?;
+                let root = match git::linked_worktree(&cwd) {
+                    Some(w) => w.top,
+                    None => store::find_dir().map(|d| project_root(&d)).unwrap_or(cwd),
+                };
                 root.join(".claude")
             } else {
                 let home = std::env::var_os("HOME").ok_or_else(|| fail!("HOME is not set. Run tk skill install --project instead."))?;
@@ -1328,8 +1346,9 @@ fn context(full: bool, json: bool) -> Result<()> {
         out.push(w);
     }
     out.push(format!(
-        "tk: {} in progress, {} ready, {blocked} blocked, {open} open. Use the tk skill for ticket work.",
+        "tk: {} in progress, {} in review, {} ready, {blocked} blocked, {open} open. Use the tk skill for ticket work.",
         doing.len(),
+        review.len(),
         ready.len()
     ));
     // Each line names the branch a builder holds the ticket on, so the main agent can find it.

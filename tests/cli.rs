@@ -1634,7 +1634,11 @@ fn branch_field_keeps_old_lines_unchanged() {
     e.ok(&["start", "O1"]);
     let before = e.jsonl();
     assert!(!before.contains("branch"));
-    rusqlite_set_user_version(&e.dir.join(".tk/tk.db"), 4);
+    // A real cache from before branches: no branch column, version 4.
+    {
+        let c = rusqlite::Connection::open(e.dir.join(".tk/tk.db")).unwrap();
+        c.execute_batch("ALTER TABLE tickets DROP COLUMN branch; PRAGMA user_version=4;").unwrap();
+    }
     e.ok(&["list"]);
     e.ok(&["start", "O1"]);
     assert_eq!(e.jsonl(), before);
@@ -1741,4 +1745,73 @@ fn views_written_before_review_show_it() {
     let st = p.state();
     assert_eq!(st["views"][0]["statuses"], serde_json::json!(["review"]));
     assert_eq!(st["views"][1]["statuses"], serde_json::json!(["doing"]));
+}
+
+#[test]
+fn summaries_count_tickets_in_review() {
+    let e = Env::new();
+    e.chain(); // A1 blocks B1..
+    e.ok(&["start", "A1"]);
+    e.ok(&["review", "A1"]);
+    assert!(e.ok(&["context"]).contains("tk: 0 in progress, 1 in review, 0 ready"), "{}", e.ok(&["context"]));
+    assert!(e.ok(&["ready"]).contains("No ready tickets. 0 in progress, 1 in review,"), "{}", e.ok(&["ready"]));
+    assert!(e.ok(&["next"]).contains("In review: A1."), "{}", e.ok(&["next"]));
+}
+
+#[test]
+fn a_ticket_in_review_that_gains_a_blocker_is_named() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.ok(&["add", "Scale", "--code", "S1"]);
+    e.ok(&["start", "B1"]);
+    e.ok(&["review", "B1"]);
+    let o = e.run(&["block", "S1", "B1"]);
+    assert!(o.err.contains("B1 is in review. Don't merge it until S1 is done."), "{}", o.err);
+}
+
+#[test]
+fn start_during_a_rebase_counts_as_the_same_branch() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    std::fs::write(e.dir.join("f.txt"), "base\n").unwrap();
+    e.repo();
+    let wt = e.worktree("b1", false);
+    e.in_wt(&wt, &["start", "B1"]);
+    std::fs::write(wt.join("f.txt"), "branch\n").unwrap();
+    e.git_at(&wt, &["commit", "-qam", "branch"]);
+    std::fs::write(e.dir.join("f.txt"), "main\n").unwrap();
+    e.git(&["commit", "-qm", "main", "--", "f.txt"]);
+    let o = Command::new("git").args(["rebase", "main"]).current_dir(&wt)
+        .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@e").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@e")
+        .output().unwrap();
+    assert!(!o.status.success(), "the rebase should stop on the conflict");
+    e.in_wt(&wt, &["start", "B1"]); // the fixer, mid-rebase on tk/b1
+}
+
+#[test]
+fn skill_install_project_in_a_worktree_writes_the_worktree() {
+    let e = Env::new();
+    e.repo();
+    let wt = e.worktree("b1", false);
+    e.in_wt(&wt, &["skill", "install", "--project"]);
+    assert!(wt.join(".claude/skills/tk/SKILL.md").exists());
+    assert!(!e.dir.join(".claude/skills/tk/SKILL.md").exists());
+}
+
+#[test]
+fn page_undo_can_restore_the_branch() {
+    let e = Env::new();
+    e.ok(&["add", "Feed log", "--code", "B1"]);
+    e.repo();
+    let wt = e.worktree("b1", false);
+    e.in_wt(&wt, &["start", "B1"]);
+    let p = Page::open(&e, &[]);
+    let id = p.state()["tickets"][0]["id"].clone();
+    let (code, v) = p.post(&format!("/api/ticket/{id}/status"), r#"{"status":"open"}"#);
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["before_branch"], "tk/b1");
+    let (code, v) = p.post(&format!("/api/ticket/{id}/status"), r#"{"status":"doing","branch":"tk/b1"}"#);
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(p.state()["tickets"][0]["branch"], "tk/b1");
+    e.in_wt(&wt, &["start", "B1"]); // the builder still holds it
 }

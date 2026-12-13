@@ -1165,17 +1165,23 @@ async function api(path, payload) {
 
 const STATUS_OPTS = [["open", "Open"], ["doing", "In progress"], ["review", "In review"], ["done", "Done"], ["cancelled", "Cancelled"]];
 const VERB = { open: "reopened", doing: "started", review: "moved to In review", done: "marked done", cancelled: "cancelled" };
-async function setStatus(id, status, note) {
+async function setStatus(id, status, note, branch) {
   try {
-    const j = await api(`/api/ticket/${id}/status`, { status, note });
+    const j = await api(`/api/ticket/${id}/status`, { status, note, branch });
     await load();
     await openTicket(id, false, true);
     const verb = status === "open" && (j.before === "doing" || j.before === "review") ? "moved back to open"
       : status === "doing" && j.before === "review" ? "moved back to In progress" : VERB[status];
     // In review is reached only from In progress, so undoing back to it goes through In progress.
+    // A move to Open clears the branch a builder holds the ticket on; Undo puts it back.
+    const heldOn = j.before_branch || undefined;
     const undo = j.before === "review" && status !== "doing"
-      ? async () => { await api(`/api/ticket/${id}/status`, { status: "doing" }); setStatus(id, "review"); }
-      : () => setStatus(id, j.before);
+      ? async () => {
+          try { await api(`/api/ticket/${id}/status`, { status: "doing", branch: heldOn }); }
+          catch (e) { toast(e.message, null, null, true); return; }
+          setStatus(id, "review", undefined, heldOn);
+        }
+      : () => setStatus(id, j.before, undefined, heldOn);
     toast(`${j.name} ${verb}`, j.warning, j.before !== status ? { label: "Undo", fn: undo } : null);
   } catch (e) {
     if (openId === id && $("p-err")) $("p-err").textContent = e.message; else toast(e.message, null, null, true);

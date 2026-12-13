@@ -35,6 +35,12 @@ pub fn linked_worktree(cwd: &Path) -> Option<Worktree> {
     let common = fs::canonicalize(gitdir.join(common.trim())).ok()?;
     let main = common.parent()?.to_path_buf();
     let head = fs::read_to_string(gitdir.join("HEAD")).ok()?;
-    let branch = head.trim().strip_prefix("ref: refs/heads/").map(str::to_string);
+    // During a rebase HEAD is detached; the branch being rebased is named in head-name.
+    let branch = head.trim().strip_prefix("ref: refs/heads/").map(str::to_string).or_else(|| {
+        ["rebase-merge", "rebase-apply"].iter().find_map(|d| {
+            let n = fs::read_to_string(gitdir.join(d).join("head-name")).ok()?;
+            n.trim().strip_prefix("refs/heads/").map(str::to_string)
+        })
+    });
     Some(Worktree { top: cur, main, branch })
 }
